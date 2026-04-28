@@ -16,7 +16,7 @@ import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import numpy as np
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand, BotCommandScopeDefault
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes, MessageHandler, filters
 from telegram.constants import ParseMode
 
@@ -25,8 +25,6 @@ from solders.pubkey import Pubkey
 from solders.signature import Signature
 from solders.transaction import Transaction
 from solders.message import Message
-from solders.instruction import Instruction
-from solders.system_program import TransferParams, transfer
 from solana.rpc.api import Client
 from solana.rpc.types import TxOpts
 from solana.rpc.commitment import Confirmed
@@ -35,18 +33,18 @@ from solana.rpc.core import RPCException
 from config import *
 
 # ═══════════════════════════════════════════════════════════
-# BOT DESCRIPTION — Shown in Telegram profile
+# BOT DESCRIPTION
 # ═══════════════════════════════════════════════════════════
 BOT_DESCRIPTION = (
-    "🐂 <b>APEX DESK</b> — Solana Market Maker Bot\n\n"
-    "<b>Live mainnet trading terminal for Solana tokens.</b>\n\n"
+    "🐂 APEX DESK — Solana Market Maker Bot\n\n"
+    "Live mainnet trading terminal for Solana tokens.\n\n"
     "🔹 Real-time token data via DexScreener\n"
     "🔹 Jupiter swaps — buy & sell any SPL token\n"
     "🔹 Market maker phases — Accumulate, Pump, Hype, Distribute\n"
     "🔹 Live charts with entry/stop/target levels\n"
     "🔹 Multi-wallet support\n"
     "🔹 Position tracking & PnL\n\n"
-    "<b>Commands:</b>\n"
+    "Commands:\n"
     "/start — Main menu\n"
     "/load — Load a token\n"
     "/dashboard — Token overview\n"
@@ -60,8 +58,6 @@ BOT_DESCRIPTION = (
     "/help — Show help\n"
     "/support — Contact support"
 )
-
-BOT_SHORT_DESCRIPTION = "Solana mainnet trading bot. Jupiter swaps, MM phases, live charts, position tracking."
 
 # ═══════════════════════════════════════════════════════════
 # LOGGING SETUP
@@ -478,7 +474,7 @@ def get_main_menu_keyboard() -> InlineKeyboardMarkup:
             InlineKeyboardButton("👛 Wallets", callback_data="wallets")
         ],
         [
-            InlineKeyboardButton("⚙️ Settings", callback_data="settings"),
+            InlineKeyboardButton("⚙️ Settings", callback_data="settings_menu"),
             InlineKeyboardButton("🔄 Refresh", callback_data="refresh")
         ],
         [
@@ -529,7 +525,7 @@ def get_help_keyboard() -> InlineKeyboardMarkup:
 def get_settings_keyboard() -> InlineKeyboardMarkup:
     buttons = [
         [InlineKeyboardButton("📉 Slippage", callback_data="set_slippage"), InlineKeyboardButton("🛑 Stop Loss", callback_data="set_stoploss")],
-        [InlineKeyboardButton("🎯 Take Profit", callback_data="set_takeprofit"), InlineKeyboardButton("🤖 Auto-Sell", callback_data="set_autosell")],
+        [InlineKeyboardButton("🎯 Take Profit", callback_data="set_takeprofit")],
         [InlineKeyboardButton("🔙 Back", callback_data="main_menu")]
     ]
     return InlineKeyboardMarkup(buttons)
@@ -916,7 +912,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         await query.edit_message_text(response, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
     
-    elif data == "settings":
+    elif data == "settings_menu":
         await settings_command(update, context)
     
     elif data == "refresh":
@@ -1018,8 +1014,8 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"Low (0.5-1%) for stable tokens.\n"
             f"Higher (3-5%) for volatile meme coins.\n\n"
             f"<b>Stop Loss:</b>\n"
-            f"Auto-sell if price drops X%.\n"
-            f"Default: 25% below entry.\n\n"
+            f"Auto-sell if price drops X% below entry.\n"
+            f"Default: 25%.\n\n"
             f"<b>Take Profit:</b>\n"
             f"Auto-sell target multiplier.\n"
             f"Default: 5x entry price.\n\n"
@@ -1107,13 +1103,6 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # ===== SELL CONFIRMATION =====
     elif data.startswith("sell_confirm_"):
         pct = int(data.split("_")[-1])
-        
-        if 'current_token' not in context.user_data:
-            await query.edit_message_text("❌ No token loaded.")
-            return
-        
-        token_data = context.user_data['tokens'].get(context.user_data['current_token'])
-        
         await query.edit_message_text(
             f"🔴 <b>Sell {pct}%</b>\n\nFeature coming soon — position tracking needed first.",
             parse_mode=ParseMode.HTML,
@@ -1182,31 +1171,6 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await load_token_command(update, context)
 
 # ═══════════════════════════════════════════════════════════
-# SET BOT COMMANDS & DESCRIPTION
-# ═══════════════════════════════════════════════════════════
-async def set_bot_commands(application: Application):
-    """Set the bot's command list and description shown in Telegram."""
-    commands = [
-        BotCommand("start", "🚀 Main menu & welcome"),
-        BotCommand("load", "🔍 Load a Solana token by address"),
-        BotCommand("dashboard", "📊 Token overview with chart"),
-        BotCommand("buy", "🟢 Buy tokens with SOL"),
-        BotCommand("sell", "🔴 Sell tokens for SOL"),
-        BotCommand("wallet_create", "🔐 Create new Solana wallet"),
-        BotCommand("wallet_import", "🔑 Import existing wallet"),
-        BotCommand("wallet_balance", "💰 Check wallet balance"),
-        BotCommand("positions", "📋 View open positions"),
-        BotCommand("phase", "📈 Set market maker phase"),
-        BotCommand("settings", "⚙️ Configure trading parameters"),
-        BotCommand("help", "❓ Help & guides"),
-        BotCommand("support", "💬 Contact support"),
-    ]
-    
-    await application.bot.set_my_commands(commands, scope=BotCommandScopeDefault())
-    await application.bot.set_my_description(BOT_DESCRIPTION)
-    await application.bot.set_my_short_description(BOT_SHORT_DESCRIPTION)
-
-# ═══════════════════════════════════════════════════════════
 # MAIN
 # ═══════════════════════════════════════════════════════════
 def main():
@@ -1218,7 +1182,6 @@ def main():
     
     application = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
     
-    # Register command handlers
     application.add_handler(CommandHandler("start", start_command))
     application.add_handler(CommandHandler("help", help_command))
     application.add_handler(CommandHandler("support", support_command))
@@ -1233,9 +1196,6 @@ def main():
     application.add_handler(CommandHandler("settings", settings_command))
     application.add_handler(CallbackQueryHandler(callback_handler))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, message_handler))
-    
-    # Set bot commands and description
-    application.post_init = lambda app: set_bot_commands(app)
     
     logger.info("🐂 APEX DESK Bot starting on MAINNET...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
