@@ -776,4 +776,292 @@ async def wallet_balance_command(update: Update, context: ContextTypes.DEFAULT_T
     
     response = (
         f"<b>👛 Wallet Balance</b>\n\n"
-        f"<b>Address:</b> <code>{pubkey}</code>\
+        f"<b>Address:</b> <code>{pubkey}</code>\n"
+        f"<b>SOL Balance:</b> {format_sol(balance)}\n\n"
+        f"<i>Send SOL to this address to start trading</i>"
+    )
+    
+    await update.message.reply_text(response, parse_mode=ParseMode.HTML)
+
+async def dashboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Show token dashboard."""
+    user_id = update.effective_user.id
+    
+    if 'current_token' not in context.user_data:
+        await update.message.reply_text(
+            "❌ No token loaded. Use /load &lt;address&gt; first.",
+            parse_mode=ParseMode.HTML
+        )
+        return
+    
+    token_address = context.user_data['current_token']
+    token_data = context.user_data['tokens'].get(token_address)
+    
+    if not token_data:
+        await update.message.reply_text("❌ Token data expired. Reload with /load")
+        return
+    
+    # Generate chart
+    # For demo, use current price with small variations
+    prices = [
+        token_data['price'] * (1 + np.random.normal(0, 0.005))
+        for _ in range(24)
+    ]
+    prices.sort()  # Simulate upward trend
+    prices = [p * (1 + i * 0.001) for i, p in enumerate(prices)]
+    
+    # Final price should match current
+    prices[-1] = token_data['price']
+    
+    chart_buf = chart_gen.create_price_chart(
+        prices,
+        token_data['symbol'],
+        entry_price=token_data.get('entry_price'),
+        stop_loss=token_data.get('stop_loss'),
+        take_profit=token_data.get('take_profit')
+    )
+    
+    dashboard_text = (
+        f"<b>📊 ${token_data['symbol']} Dashboard</b>\n"
+        f"<b>Price:</b> ${token_data['price']:.8f}\n"
+        f"<b>24h Change:</b> {token_data['price_change_24h']:.2f}%\n"
+        f"<b>Liquidity:</b> {format_usd(token_data['liquidity'])}"
+    )
+    
+    await update.message.reply_photo(
+        photo=chart_buf,
+        caption=dashboard_text,
+        parse_mode=ParseMode.HTML,
+        reply_markup=get_main_menu_keyboard()
+    )
+
+async def buy_token_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Show buy menu."""
+    if 'current_token' not in context.user_data:
+        await update.message.reply_text("❌ Load a token first with /load")
+        return
+    
+    token_data = context.user_data['tokens'].get(context.user_data['current_token'])
+    symbol = token_data['symbol'] if token_data else "???"
+    
+    await update.message.reply_text(
+        f"<b>🟢 Buy ${symbol}</b>\n\n"
+        f"<b>Current Price:</b> ${token_data['price']:.8f}\n"
+        f"<b>Select amount:</b>",
+        parse_mode=ParseMode.HTML,
+        reply_markup=get_buy_amounts_keyboard(symbol)
+    )
+
+# ═══════════════════════════════════════════════════════════
+# CALLBACK HANDLERS
+# ═══════════════════════════════════════════════════════════
+
+async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle all inline button callbacks."""
+    query = update.callback_query
+    await query.answer()
+    
+    user_id = query.from_user.id
+    callback_data = query.data
+    
+    logger.info(f"Callback: {callback_data} from user {user_id}")
+    
+    # ===== MAIN NAVIGATION =====
+    if callback_data == "main_menu":
+        await query.edit_message_text(
+            "🐂 <b>APEX DESK Main Menu</b>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=get_main_menu_keyboard()
+        )
+    
+    elif callback_data == "prompt_token":
+        await query.edit_message_text(
+            "🔍 <b>Load Token</b>\n\n"
+            "Send the Solana token contract address:\n"
+            "<i>Example: DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263</i>\n\n"
+            "Or use command: <code>/load &lt;address&gt;</code>",
+            parse_mode=ParseMode.HTML
+        )
+    
+    elif callback_data == "dashboard":
+        await dashboard_command(update, context)
+    
+    elif callback_data == "buy_menu":
+        await buy_token_command(update, context)
+    
+    elif callback_data == "phase_menu":
+        await query.edit_message_text(
+            "<b>📈 Select Market Making Phase</b>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=get_phase_keyboard()
+        )
+    
+    # ===== PHASE SELECTION =====
+    elif callback_data.startswith("set_phase_"):
+        phase = int(callback_data.split("_")[-1])
+        emoji = MarketMaker.PHASE_EMOJIS[phase]
+        name = MarketMaker.PHASE_NAMES[phase]
+        signal = MarketMaker.PHASE_SIGNALS[phase]
+        
+        context.user_data['mm_phase'] = phase
+        
+        response = (
+            f"{emoji} <b>Phase {phase+1}: {name}</b>\n\n"
+            f"<i>{signal}</i>\n\n"
+            f"<b>Strategy:</b>\n"
+        )
+        
+        if phase == 0:
+            response += "• Place large bids below current price\n• Accumulate 50-70% of position\n• Keep buys small to avoid detection"
+        elif phase == 1:
+            response += "• Start pushing price with buy walls\n• Increase volume visibility\n• Hold position, add on dips"
+        elif phase == 2:
+            response += "• Retail FOMO is active\n• Start selling 20-30% tranches\n• Maintain upward momentum appearance"
+        else:
+            response += "• EXIT all remaining position\n• Place sell walls above market\n• Complete distribution before dump"
+        
+        await query.edit_message_text(
+            response,
+            parse_mode=ParseMode.HTML,
+            reply_markup=get_main_menu_keyboard()
+        )
+    
+    # ===== BUY CONFIRMATION =====
+    elif callback_data.startswith("buy_confirm_"):
+        amount = float(callback_data.split("_")[-1])
+        
+        if 'current_token' not in context.user_data:
+            await query.edit_message_text("❌ No token loaded. Use /load first.")
+            return
+        
+        token_address = context.user_data['current_token']
+        token_data = context.user_data['tokens'].get(token_address)
+        
+        if not token_data:
+            await query.edit_message_text("❌ Token data expired. Reload with /load")
+            return
+        
+        # Get user's wallet
+        conn = sqlite3.connect(DATABASE_PATH)
+        c = conn.cursor()
+        c.execute("SELECT public_key, private_key FROM wallets WHERE user_id = ? LIMIT 1", (user_id,))
+        wallet = c.fetchone()
+        conn.close()
+        
+        if not wallet:
+            await query.edit_message_text(
+                "❌ No wallet found. Create one with /wallet_create first.",
+                parse_mode=ParseMode.HTML
+            )
+            return
+        
+        wallet_pubkey, private_key_bytes = wallet
+        
+        # Check balance
+        balance = await solana.get_balance(wallet_pubkey)
+        if balance < amount:
+            await query.edit_message_text(
+                f"❌ <b>Insufficient Balance</b>\n\n"
+                f"<b>Needed:</b> {format_sol(amount)}\n"
+                f"<b>Available:</b> {format_sol(balance)}\n\n"
+                f"Send SOL to: <code>{short_address(wallet_pubkey)}</code>",
+                parse_mode=ParseMode.HTML
+            )
+            return
+        
+        # Execute swap on Jupiter
+        loading_msg = await query.edit_message_text("🔄 <b>Executing swap on Jupiter...</b>", parse_mode=ParseMode.HTML)
+        
+        # SOL mint address
+        SOL_MINT = "So11111111111111111111111111111111111111112"
+        amount_lamports = int(amount * 1e9)
+        
+        slippage = context.user_data.get('slippage', 1.0)
+        slippage_bps = int(slippage * 100)
+        
+        result = await solana.swap_on_jupiter(
+            wallet_pubkey,
+            private_key_bytes,
+            SOL_MINT,
+            token_address,
+            amount_lamports,
+            slippage_bps
+        )
+        
+        if result.get('success'):
+            expected_tokens = result.get('expected_output', 0)
+            tx_sig = result.get('tx_signature', '')
+            
+            response = (
+                f"<b>✅ Transaction Sent!</b>\n\n"
+                f"<b>Token:</b> ${token_data['symbol']}\n"
+                f"<b>Amount:</b> {format_sol(amount)}\n"
+                f"<b>Price:</b> ${token_data['price']:.8f}\n"
+                f"<b>TX:</b> <code>{short_address(tx_sig)}</code>\n\n"
+                f"<a href='https://solscan.io/tx/{tx_sig}'>View on Solscan</a>"
+            )
+        else:
+            response = f"❌ <b>Transaction Failed</b>\n\n{result.get('error', 'Unknown error')}"
+        
+        await loading_msg.edit_text(
+            response,
+            parse_mode=ParseMode.HTML,
+            reply_markup=get_main_menu_keyboard(),
+            disable_web_page_preview=False
+        )
+    
+    elif callback_data == "refresh":
+        if 'current_token' in context.user_data:
+            token_address = context.user_data['current_token']
+            context.args = [token_address]
+            await load_token_command(update, context)
+        else:
+            await query.edit_message_text(
+                "❌ No token loaded. Use /load &lt;address&gt;",
+                parse_mode=ParseMode.HTML
+            )
+
+# ═══════════════════════════════════════════════════════════
+# MESSAGE HANDLER (for receiving token addresses)
+# ═══════════════════════════════════════════════════════════
+async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle plain text messages (for token addresses)."""
+    text = update.message.text.strip()
+    
+    # Check if it looks like a Solana address
+    if len(text) >= 32 and len(text) <= 44:
+        context.args = [text]
+        await load_token_command(update, context)
+
+# ═══════════════════════════════════════════════════════════
+# MAIN FUNCTION
+# ═══════════════════════════════════════════════════════════
+def main():
+    """Run the bot."""
+    # Initialize database
+    init_db()
+    
+    # Create application
+    application = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
+    
+    # Register command handlers
+    application.add_handler(CommandHandler("start", start_command))
+    application.add_handler(CommandHandler("load", load_token_command))
+    application.add_handler(CommandHandler("dashboard", dashboard_command))
+    application.add_handler(CommandHandler("buy", buy_token_command))
+    application.add_handler(CommandHandler("wallet_create", wallet_create_command))
+    application.add_handler(CommandHandler("wallet_import", wallet_import_command))
+    application.add_handler(CommandHandler("wallet_balance", wallet_balance_command))
+    
+    # Register callback handlers
+    application.add_handler(CallbackQueryHandler(callback_handler))
+    
+    # Register message handler for token addresses
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, message_handler))
+    
+    # Start bot
+    logger.info("🐂 APEX DESK Bot starting on MAINNET...")
+    application.run_polling(allowed_updates=Update.ALL_TYPES)
+
+if __name__ == "__main__":
+    main()
