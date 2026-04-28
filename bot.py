@@ -16,11 +16,10 @@ import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import numpy as np
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand, BotCommandScopeDefault
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes, MessageHandler, filters
 from telegram.constants import ParseMode
 
-# Fixed Solana imports
 from solders.keypair import Keypair
 from solders.pubkey import Pubkey
 from solders.signature import Signature
@@ -36,11 +35,46 @@ from solana.rpc.core import RPCException
 from config import *
 
 # ═══════════════════════════════════════════════════════════
+# BOT DESCRIPTION — Shown in Telegram profile
+# ═══════════════════════════════════════════════════════════
+BOT_DESCRIPTION = (
+    "🐂 <b>APEX DESK</b> — Solana Market Maker Bot\n\n"
+    "<b>Live mainnet trading terminal for Solana tokens.</b>\n\n"
+    "🔹 Real-time token data via DexScreener\n"
+    "🔹 Jupiter swaps — buy & sell any SPL token\n"
+    "🔹 Market maker phases — Accumulate, Pump, Hype, Distribute\n"
+    "🔹 Live charts with entry/stop/target levels\n"
+    "🔹 Multi-wallet support\n"
+    "🔹 Position tracking & PnL\n\n"
+    "<b>Commands:</b>\n"
+    "/start — Main menu\n"
+    "/load — Load a token\n"
+    "/dashboard — Token overview\n"
+    "/buy — Buy tokens\n"
+    "/sell — Sell tokens\n"
+    "/wallet — Create or import wallet\n"
+    "/balance — Check wallet balance\n"
+    "/positions — View open positions\n"
+    "/phase — Set MM phase\n"
+    "/settings — Configure bot\n"
+    "/help — Show help\n"
+    "/support — Contact support"
+)
+
+BOT_SHORT_DESCRIPTION = "Solana mainnet trading bot. Jupiter swaps, MM phases, live charts, position tracking."
+
+# ═══════════════════════════════════════════════════════════
 # LOGGING SETUP
 # ═══════════════════════════════════════════════════════════
+try:
+    from config import LOG_LEVEL
+    log_level = getattr(logging, LOG_LEVEL)
+except (ImportError, AttributeError):
+    log_level = logging.INFO
+
 logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    level=getattr(logging, LOG_LEVEL)
+    level=log_level
 )
 logger = logging.getLogger(__name__)
 
@@ -177,7 +211,6 @@ class SolanaMainnet:
     ) -> Optional[dict]:
         try:
             async with aiohttp.ClientSession() as session:
-                # Step 1: Get quote
                 quote_url = f"{JUPITER_QUOTE_API}/quote"
                 params = {
                     "inputMint": input_mint,
@@ -195,7 +228,6 @@ class SolanaMainnet:
                     if 'error' in quote:
                         return {"success": False, "error": quote['error']}
                 
-                # Step 2: Get swap transaction
                 swap_payload = {
                     "quoteResponse": quote,
                     "userPublicKey": wallet_pubkey,
@@ -213,9 +245,7 @@ class SolanaMainnet:
                 if 'error' in swap_data:
                     return {"success": False, "error": swap_data['error']}
                 
-                # Step 3: Sign and send
                 keypair = Keypair.from_bytes(private_key_bytes)
-                
                 swap_tx_b58 = swap_data.get('swapTransaction')
                 if not swap_tx_b58:
                     return {"success": False, "error": "No transaction returned from Jupiter"}
@@ -230,20 +260,14 @@ class SolanaMainnet:
                 try:
                     message = transaction.message
                     signature = keypair.sign_message(bytes(message))
-                    signed_tx = Transaction(
-                        signatures=[signature],
-                        message=message
-                    )
+                    signed_tx = Transaction(signatures=[signature], message=message)
                 except Exception as e:
                     logger.error(f"Transaction signing error: {e}")
                     return {"success": False, "error": f"Signing failed: {str(e)}"}
                 
                 try:
                     opts = TxOpts(skip_preflight=False, max_retries=3)
-                    result = self.client.send_raw_transaction(
-                        bytes(signed_tx),
-                        opts
-                    )
+                    result = self.client.send_raw_transaction(bytes(signed_tx), opts)
                     tx_signature = str(result.value)
                     logger.info(f"Transaction sent: {tx_signature}")
                     await asyncio.sleep(3)
@@ -375,6 +399,12 @@ class MarketMaker:
         "Retail FOMO active. Sell in tranches into the green candles.",
         "MM distributing. Sell walls forming above. Exit before the dump."
     ]
+    PHASE_STRATEGIES = [
+        "• Place large bids below current price\n• Accumulate 50-70% of position\n• Keep buys small to avoid detection\n• Ideal: Low volume, sideways price",
+        "• Start pushing price with buy walls\n• Increase volume visibility\n• Hold position, add on dips\n• Retail starts noticing momentum",
+        "• Retail FOMO is active — volume spikes\n• Sell 20-30% tranches into green candles\n• Maintain upward momentum appearance\n• Never dump all at once",
+        "• EXIT all remaining positions\n• Place sell walls above market\n• Complete distribution before dump\n• Move to next token"
+    ]
     
     @staticmethod
     def calculate_mm_signal(
@@ -431,18 +461,46 @@ def short_address(address: str) -> str:
 def get_main_menu_keyboard() -> InlineKeyboardMarkup:
     buttons = [
         [InlineKeyboardButton("🔍 Load Token", callback_data="prompt_token")],
-        [InlineKeyboardButton("📊 Dashboard", callback_data="dashboard"), InlineKeyboardButton("💰 Positions", callback_data="positions")],
-        [InlineKeyboardButton("🟢 Buy Token", callback_data="buy_menu"), InlineKeyboardButton("🔴 Sell Token", callback_data="sell_menu")],
-        [InlineKeyboardButton("📈 MM Phase", callback_data="phase_menu"), InlineKeyboardButton("👛 Wallets", callback_data="wallets")],
-        [InlineKeyboardButton("⚙️ Settings", callback_data="settings"), InlineKeyboardButton("🔄 Refresh", callback_data="refresh")]
+        [
+            InlineKeyboardButton("📊 Dashboard", callback_data="dashboard"),
+            InlineKeyboardButton("📈 Chart", callback_data="chart")
+        ],
+        [
+            InlineKeyboardButton("🟢 Buy", callback_data="buy_menu"),
+            InlineKeyboardButton("🔴 Sell", callback_data="sell_menu")
+        ],
+        [
+            InlineKeyboardButton("📋 Positions", callback_data="positions"),
+            InlineKeyboardButton("📝 Orders", callback_data="orders")
+        ],
+        [
+            InlineKeyboardButton("📊 MM Phase", callback_data="phase_menu"),
+            InlineKeyboardButton("👛 Wallets", callback_data="wallets")
+        ],
+        [
+            InlineKeyboardButton("⚙️ Settings", callback_data="settings"),
+            InlineKeyboardButton("🔄 Refresh", callback_data="refresh")
+        ],
+        [
+            InlineKeyboardButton("❓ Help", callback_data="help"),
+            InlineKeyboardButton("💬 Support", url="https://t.me/YOUR_SUPPORT_USERNAME")
+        ],
     ]
     return InlineKeyboardMarkup(buttons)
 
 def get_buy_amounts_keyboard() -> InlineKeyboardMarkup:
     buttons = [
-        [InlineKeyboardButton("0.1 SOL", callback_data="buy_confirm_0.1"), InlineKeyboardButton("0.5 SOL", callback_data="buy_confirm_0.5")],
-        [InlineKeyboardButton("1 SOL", callback_data="buy_confirm_1"), InlineKeyboardButton("2 SOL", callback_data="buy_confirm_2")],
-        [InlineKeyboardButton("5 SOL", callback_data="buy_confirm_5"), InlineKeyboardButton("10 SOL", callback_data="buy_confirm_10")],
+        [InlineKeyboardButton("0.05 SOL", callback_data="buy_confirm_0.05"), InlineKeyboardButton("0.1 SOL", callback_data="buy_confirm_0.1")],
+        [InlineKeyboardButton("0.5 SOL", callback_data="buy_confirm_0.5"), InlineKeyboardButton("1 SOL", callback_data="buy_confirm_1")],
+        [InlineKeyboardButton("2 SOL", callback_data="buy_confirm_2"), InlineKeyboardButton("5 SOL", callback_data="buy_confirm_5")],
+        [InlineKeyboardButton("🔙 Back", callback_data="main_menu")]
+    ]
+    return InlineKeyboardMarkup(buttons)
+
+def get_sell_amounts_keyboard() -> InlineKeyboardMarkup:
+    buttons = [
+        [InlineKeyboardButton("Sell 25%", callback_data="sell_confirm_25"), InlineKeyboardButton("Sell 50%", callback_data="sell_confirm_50")],
+        [InlineKeyboardButton("Sell 75%", callback_data="sell_confirm_75"), InlineKeyboardButton("Sell 100%", callback_data="sell_confirm_100")],
         [InlineKeyboardButton("🔙 Back", callback_data="main_menu")]
     ]
     return InlineKeyboardMarkup(buttons)
@@ -454,6 +512,26 @@ def get_phase_keyboard() -> InlineKeyboardMarkup:
         name = MarketMaker.PHASE_NAMES[i]
         buttons.append([InlineKeyboardButton(f"{emoji} Phase {i+1}: {name}", callback_data=f"set_phase_{i}")])
     buttons.append([InlineKeyboardButton("🔙 Back", callback_data="main_menu")])
+    return InlineKeyboardMarkup(buttons)
+
+def get_help_keyboard() -> InlineKeyboardMarkup:
+    buttons = [
+        [InlineKeyboardButton("📖 Quick Start Guide", callback_data="help_quickstart")],
+        [InlineKeyboardButton("💳 Wallet Setup", callback_data="help_wallet")],
+        [InlineKeyboardButton("📊 Trading Guide", callback_data="help_trading")],
+        [InlineKeyboardButton("📈 MM Phases", callback_data="help_phases")],
+        [InlineKeyboardButton("⚙️ Settings", callback_data="help_settings")],
+        [InlineKeyboardButton("💬 Contact Support", url="https://t.me/YOUR_SUPPORT_USERNAME")],
+        [InlineKeyboardButton("🔙 Back", callback_data="main_menu")]
+    ]
+    return InlineKeyboardMarkup(buttons)
+
+def get_settings_keyboard() -> InlineKeyboardMarkup:
+    buttons = [
+        [InlineKeyboardButton("📉 Slippage", callback_data="set_slippage"), InlineKeyboardButton("🛑 Stop Loss", callback_data="set_stoploss")],
+        [InlineKeyboardButton("🎯 Take Profit", callback_data="set_takeprofit"), InlineKeyboardButton("🤖 Auto-Sell", callback_data="set_autosell")],
+        [InlineKeyboardButton("🔙 Back", callback_data="main_menu")]
+    ]
     return InlineKeyboardMarkup(buttons)
 
 # ═══════════════════════════════════════════════════════════
@@ -470,20 +548,66 @@ mm = MarketMaker()
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     welcome_msg = (
-        f"<b>🐂 APEX DESK — Solana MM Bot</b>\n"
+        f"<b>🐂 APEX DESK — Solana Market Maker</b>\n"
         f"<i>Mainnet Trading Terminal</i>\n\n"
         f"Welcome, <b>{user.first_name}</b>!\n\n"
-        f"<b>Commands:</b>\n"
-        f"<code>/start</code> — This menu\n"
-        f"<code>/load &lt;CA&gt;</code> — Load Solana token\n"
-        f"<code>/dashboard</code> — Token dashboard\n"
-        f"<code>/positions</code> — Your positions\n"
-        f"<code>/wallet_create</code> — New wallet\n"
-        f"<code>/wallet_import &lt;PK&gt;</code> — Import wallet\n"
-        f"<code>/wallet_balance</code> — Check balance\n"
-        f"<code>/settings</code> — Configure bot"
+        f"<b>What this bot does:</b>\n"
+        f"• Live token data from DexScreener\n"
+        f"• Jupiter swaps on Solana mainnet\n"
+        f"• Market maker phases (Accumulate → Distribute)\n"
+        f"• Real-time charts with entry/stop/target\n"
+        f"• Multi-wallet management\n\n"
+        f"<b>Quick Start:</b>\n"
+        f"1. <code>/wallet_create</code> — Create wallet\n"
+        f"2. <code>/load &lt;address&gt;</code> — Load token\n"
+        f"3. Tap <b>Buy</b> — Swap SOL for tokens\n\n"
+        f"<i>All trades execute on mainnet. Start small.</i>"
     )
     await update.message.reply_text(welcome_msg, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    help_msg = (
+        f"<b>❓ APEX DESK Help Center</b>\n\n"
+        f"<b>📖 Quick Start:</b>\n"
+        f"1. Create wallet: <code>/wallet_create</code>\n"
+        f"2. Fund with SOL from Phantom\n"
+        f"3. Load token: <code>/load &lt;CA&gt;</code>\n"
+        f"4. Tap Buy/Sell to trade\n\n"
+        f"<b>💳 Wallets:</b>\n"
+        f"• <code>/wallet_create</code> — New wallet\n"
+        f"• <code>/wallet_import &lt;PK&gt;</code> — Import\n"
+        f"• <code>/wallet_balance</code> — Check balance\n\n"
+        f"<b>📊 Trading:</b>\n"
+        f"• <code>/load &lt;CA&gt;</code> — Load token\n"
+        f"• <code>/dashboard</code> — Full overview\n"
+        f"• <code>/buy</code> — Buy tokens\n"
+        f"• <code>/positions</code> — View PnL\n\n"
+        f"<b>📈 MM Phases:</b>\n"
+        f"{MarketMaker.PHASE_EMOJIS[0]} Accumulate — Build position\n"
+        f"{MarketMaker.PHASE_EMOJIS[1]} Pump — Push price\n"
+        f"{MarketMaker.PHASE_EMOJIS[2]} Hype — Retail FOMO\n"
+        f"{MarketMaker.PHASE_EMOJIS[3]} Distribute — Exit\n\n"
+        f"<b>⚙️ Settings:</b>\n"
+        f"• <code>/settings</code> — Configure\n"
+        f"<i>Select a topic below for detailed guides:</i>"
+    )
+    await update.message.reply_text(help_msg, parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
+
+async def support_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    support_msg = (
+        f"<b>💬 APEX DESK Support</b>\n\n"
+        f"Need help? Here's how to reach us:\n\n"
+        f"<b>📱 Telegram:</b> @YOUR_SUPPORT_USERNAME\n"
+        f"<b>🐦 Twitter:</b> @YOUR_TWITTER\n"
+        f"<b>📧 Email:</b> support@yourdomain.com\n\n"
+        f"<b>Common Issues:</b>\n"
+        f"• Swaps failing? Check your RPC URL in settings\n"
+        f"• Balance not showing? Wait 10s and refresh\n"
+        f"• Token not loading? Verify the contract address\n"
+        f"• Wallet issues? Make sure you saved your private key\n\n"
+        f"<i>Response time: usually within 2 hours</i>"
+    )
+    await update.message.reply_text(support_msg, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
 
 async def load_token_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
@@ -562,7 +686,8 @@ async def wallet_create_command(update: Update, context: ContextTypes.DEFAULT_TY
             f"<b>🔴 SECURITY WARNING:</b>\n"
             f"• Never share your private key\n"
             f"• Store it in a secure password manager\n"
-            f"• Send SOL to this address to start trading"
+            f"• Send SOL to this address to start trading\n\n"
+            f"<i>Use /wallet_balance to check</i>"
         )
         await loading_msg.edit_text(response, parse_mode=ParseMode.HTML)
     except Exception as e:
@@ -663,6 +788,61 @@ async def buy_token_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         reply_markup=get_buy_amounts_keyboard()
     )
 
+async def sell_token_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if 'current_token' not in context.user_data:
+        await update.message.reply_text("❌ Load a token first with /load")
+        return
+    
+    token_data = context.user_data['tokens'].get(context.user_data['current_token'])
+    symbol = token_data['symbol'] if token_data else "???"
+    
+    await update.message.reply_text(
+        f"<b>🔴 Sell ${symbol}</b>\n<b>Price:</b> ${token_data['price']:.8f}\n<b>Select amount:</b>",
+        parse_mode=ParseMode.HTML,
+        reply_markup=get_sell_amounts_keyboard()
+    )
+
+async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    
+    conn = sqlite3.connect(DATABASE_PATH)
+    c = conn.cursor()
+    c.execute("SELECT * FROM user_settings WHERE user_id = ?", (user_id,))
+    row = c.fetchone()
+    conn.close()
+    
+    if row:
+        slippage = row[1]
+        gas_fee = row[2]
+        auto_sell = "ON" if row[3] else "OFF"
+        stop_loss = row[4]
+        take_profit = row[5]
+    else:
+        slippage = DEFAULT_SLIPPAGE
+        gas_fee = DEFAULT_GAS_FEE
+        auto_sell = "OFF"
+        stop_loss = DEFAULT_STOP_LOSS
+        take_profit = DEFAULT_TAKE_PROFIT
+    
+    settings_text = (
+        f"<b>⚙️ Current Settings</b>\n\n"
+        f"<b>Slippage:</b> {slippage}%\n"
+        f"<b>Stop Loss:</b> {stop_loss}%\n"
+        f"<b>Take Profit:</b> {take_profit}x\n"
+        f"<b>Auto-Sell:</b> {auto_sell}\n"
+        f"<b>Gas Fee:</b> {gas_fee} SOL\n\n"
+        f"<i>Tap below to change settings:</i>"
+    )
+    
+    await update.message.reply_text(settings_text, parse_mode=ParseMode.HTML, reply_markup=get_settings_keyboard())
+
+async def positions_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "📋 <b>No open positions yet.</b>\n\nBuy a token to see your PnL here.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=get_main_menu_keyboard()
+    )
+
 # ═══════════════════════════════════════════════════════════
 # CALLBACK HANDLER
 # ═══════════════════════════════════════════════════════════
@@ -673,31 +853,200 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = query.from_user.id
     data = query.data
     
+    # ===== MAIN NAVIGATION =====
     if data == "main_menu":
-        await query.edit_message_text("🐂 <b>APEX DESK Main Menu</b>", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
+        await query.edit_message_text(
+            "🐂 <b>APEX DESK — Main Menu</b>\n<i>Select an option:</i>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=get_main_menu_keyboard()
+        )
     
     elif data == "prompt_token":
-        await query.edit_message_text("🔍 <b>Load Token</b>\n\nSend the Solana token address or use: <code>/load &lt;address&gt;</code>", parse_mode=ParseMode.HTML)
+        await query.edit_message_text(
+            "🔍 <b>Load Token</b>\n\nSend the Solana token address:\n<i>Example: DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263</i>\n\nOr use: <code>/load &lt;address&gt;</code>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=get_main_menu_keyboard()
+        )
     
     elif data == "dashboard":
         await dashboard_command(update, context)
     
+    elif data == "chart":
+        if 'current_token' in context.user_data:
+            await dashboard_command(update, context)
+        else:
+            await query.edit_message_text("❌ Load a token first.", reply_markup=get_main_menu_keyboard())
+    
     elif data == "buy_menu":
         await buy_token_command(update, context)
     
-    elif data == "phase_menu":
-        await query.edit_message_text("<b>📈 Select MM Phase</b>", parse_mode=ParseMode.HTML, reply_markup=get_phase_keyboard())
+    elif data == "sell_menu":
+        await sell_token_command(update, context)
     
+    elif data == "positions":
+        await positions_command(update, context)
+    
+    elif data == "orders":
+        await query.edit_message_text(
+            "📝 <b>No open orders.</b>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=get_main_menu_keyboard()
+        )
+    
+    elif data == "phase_menu":
+        await query.edit_message_text(
+            "<b>📈 Select Market Making Phase</b>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=get_phase_keyboard()
+        )
+    
+    elif data == "wallets":
+        conn = sqlite3.connect(DATABASE_PATH)
+        c = conn.cursor()
+        c.execute("SELECT public_key, balance_sol FROM wallets WHERE user_id = ?", (user_id,))
+        wallets_list = c.fetchall()
+        conn.close()
+        
+        if not wallets_list:
+            response = "❌ No wallets. Use /wallet_create"
+        else:
+            response = "<b>👛 Your Wallets</b>\n\n"
+            for i, (pubkey, bal) in enumerate(wallets_list):
+                response += f"<b>W{i+1}:</b> <code>{short_address(pubkey)}</code> — {format_sol(bal or 0)}\n"
+        
+        await query.edit_message_text(response, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
+    
+    elif data == "settings":
+        await settings_command(update, context)
+    
+    elif data == "refresh":
+        if 'current_token' in context.user_data:
+            token_address = context.user_data['current_token']
+            context.args = [token_address]
+            await load_token_command(update, context)
+        else:
+            await query.edit_message_text("❌ No token loaded.", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
+    
+    # ===== HELP SYSTEM =====
+    elif data == "help":
+        await help_command(update, context)
+    
+    elif data == "help_quickstart":
+        quickstart = (
+            f"<b>📖 Quick Start Guide</b>\n\n"
+            f"<b>1. Create a wallet</b>\n"
+            f"Send <code>/wallet_create</code>\n"
+            f"Save your private key securely.\n\n"
+            f"<b>2. Fund your wallet</b>\n"
+            f"Send SOL from Phantom or exchange\n"
+            f"to the wallet address from step 1.\n\n"
+            f"<b>3. Load a token</b>\n"
+            f"<code>/load DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263</code>\n"
+            f"This loads BONK — a liquid test token.\n\n"
+            f"<b>4. Buy tokens</b>\n"
+            f"Tap <b>Buy</b> → select amount\n"
+            f"This executes a Jupiter swap on mainnet.\n\n"
+            f"<b>5. Set MM Phase</b>\n"
+            f"Tap <b>MM Phase</b> → select phase\n"
+            f"Follow the strategy for max gains.\n\n"
+            f"<b>⚠️ Start with 0.05-0.1 SOL to test!</b>"
+        )
+        await query.edit_message_text(quickstart, parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
+    
+    elif data == "help_wallet":
+        wallet_help = (
+            f"<b>💳 Wallet Setup Guide</b>\n\n"
+            f"<b>Create Wallet:</b>\n"
+            f"<code>/wallet_create</code> — Generates new Solana wallet\n\n"
+            f"<b>Import Wallet:</b>\n"
+            f"<code>/wallet_import &lt;private_key&gt;</code>\n"
+            f"Import your Phantom or other wallet.\n\n"
+            f"<b>Check Balance:</b>\n"
+            f"<code>/wallet_balance</code>\n\n"
+            f"<b>Security:</b>\n"
+            f"• Private keys stored locally in bot database\n"
+            f"• Never share your private key with anyone\n"
+            f"• Use a dedicated trading wallet, not your main\n"
+            f"• Consider using a fresh wallet for each session\n\n"
+            f"<b>Funding:</b>\n"
+            f"Send SOL from any exchange or Phantom to your bot wallet address."
+        )
+        await query.edit_message_text(wallet_help, parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
+    
+    elif data == "help_trading":
+        trading_help = (
+            f"<b>📊 Trading Guide</b>\n\n"
+            f"<b>Buying:</b>\n"
+            f"1. Load token: <code>/load &lt;CA&gt;</code>\n"
+            f"2. Tap <b>Buy</b>\n"
+            f"3. Select SOL amount\n"
+            f"4. Bot executes swap via Jupiter\n\n"
+            f"<b>Selling:</b>\n"
+            f"1. Tap <b>Sell</b>\n"
+            f"2. Select percentage to sell\n"
+            f"3. Tokens swapped back to SOL\n\n"
+            f"<b>Slippage:</b>\n"
+            f"Default 1%. Increase for volatile tokens.\n"
+            f"Set via <code>/settings</code>\n\n"
+            f"<b>Transaction Fees:</b>\n"
+            f"• Solana network fee: ~0.000005 SOL\n"
+            f"• Jupiter fee: 0.1-0.3% (varies)\n\n"
+            f"<b>⚠️ All trades are final on mainnet.</b>"
+        )
+        await query.edit_message_text(trading_help, parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
+    
+    elif data == "help_phases":
+        phases_help = (
+            f"<b>📈 Market Maker Phases</b>\n\n"
+            f"{MarketMaker.PHASE_EMOJIS[0]} <b>Phase 1: ACCUMULATE</b>\n"
+            f"{MarketMaker.PHASE_STRATEGIES[0]}\n\n"
+            f"{MarketMaker.PHASE_EMOJIS[1]} <b>Phase 2: PUMP</b>\n"
+            f"{MarketMaker.PHASE_STRATEGIES[1]}\n\n"
+            f"{MarketMaker.PHASE_EMOJIS[2]} <b>Phase 3: HYPE</b>\n"
+            f"{MarketMaker.PHASE_STRATEGIES[2]}\n\n"
+            f"{MarketMaker.PHASE_EMOJIS[3]} <b>Phase 4: DISTRIBUTE</b>\n"
+            f"{MarketMaker.PHASE_STRATEGIES[3]}\n\n"
+            f"<i>Set phase via MM Phase button in menu.</i>"
+        )
+        await query.edit_message_text(phases_help, parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
+    
+    elif data == "help_settings":
+        settings_help = (
+            f"<b>⚙️ Settings Guide</b>\n\n"
+            f"<b>Slippage:</b>\n"
+            f"How much price movement you accept.\n"
+            f"Low (0.5-1%) for stable tokens.\n"
+            f"Higher (3-5%) for volatile meme coins.\n\n"
+            f"<b>Stop Loss:</b>\n"
+            f"Auto-sell if price drops X%.\n"
+            f"Default: 25% below entry.\n\n"
+            f"<b>Take Profit:</b>\n"
+            f"Auto-sell target multiplier.\n"
+            f"Default: 5x entry price.\n\n"
+            f"<b>Auto-Sell:</b>\n"
+            f"Enable to automatically sell at stop loss\n"
+            f"or take profit levels.\n\n"
+            f"<i>Configure via /settings command.</i>"
+        )
+        await query.edit_message_text(settings_help, parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
+    
+    # ===== PHASE SELECTION =====
     elif data.startswith("set_phase_"):
         phase = int(data.split("_")[-1])
         emoji = MarketMaker.PHASE_EMOJIS[phase]
         name = MarketMaker.PHASE_NAMES[phase]
         signal_text = MarketMaker.PHASE_SIGNALS[phase]
+        strategy_text = MarketMaker.PHASE_STRATEGIES[phase]
         context.user_data['mm_phase'] = phase
         
-        response = f"{emoji} <b>Phase {phase+1}: {name}</b>\n\n<i>{signal_text}</i>"
+        response = (
+            f"{emoji} <b>Phase {phase+1}: {name}</b>\n\n"
+            f"<i>{signal_text}</i>\n\n"
+            f"<b>Strategy:</b>\n{strategy_text}"
+        )
         await query.edit_message_text(response, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
     
+    # ===== BUY CONFIRMATION =====
     elif data.startswith("buy_confirm_"):
         amount = float(data.split("_")[-1])
         
@@ -755,44 +1104,107 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         await loading_msg.edit_text(response, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard(), disable_web_page_preview=False)
     
-    elif data == "refresh":
-        if 'current_token' in context.user_data:
-            token_address = context.user_data['current_token']
-            context.args = [token_address]
-            await load_token_command(update, context)
-        else:
-            await query.edit_message_text("❌ No token loaded.", parse_mode=ParseMode.HTML)
-    
-    elif data == "positions":
-        await query.edit_message_text("📭 No active positions. Buy a token first.", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
-    
-    elif data == "wallets":
-        conn = sqlite3.connect(DATABASE_PATH)
-        c = conn.cursor()
-        c.execute("SELECT public_key, balance_sol FROM wallets WHERE user_id = ?", (user_id,))
-        wallets_list = c.fetchall()
-        conn.close()
+    # ===== SELL CONFIRMATION =====
+    elif data.startswith("sell_confirm_"):
+        pct = int(data.split("_")[-1])
         
-        if not wallets_list:
-            response = "❌ No wallets. Use /wallet_create"
-        else:
-            response = "<b>👛 Your Wallets</b>\n\n"
-            for i, (pubkey, bal) in enumerate(wallets_list):
-                response += f"<b>W{i+1}:</b> <code>{short_address(pubkey)}</code> — {format_sol(bal or 0)}\n"
+        if 'current_token' not in context.user_data:
+            await query.edit_message_text("❌ No token loaded.")
+            return
         
-        await query.edit_message_text(response, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
+        token_data = context.user_data['tokens'].get(context.user_data['current_token'])
+        
+        await query.edit_message_text(
+            f"🔴 <b>Sell {pct}%</b>\n\nFeature coming soon — position tracking needed first.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=get_main_menu_keyboard()
+        )
     
-    elif data == "settings":
-        await query.edit_message_text("<b>⚙️ Settings</b>\n\nUse /settings command to configure.", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
+    # ===== SETTINGS CHANGES =====
+    elif data == "set_slippage":
+        await query.edit_message_text(
+            "<b>📉 Set Slippage</b>\n\nSend the slippage percentage (e.g., 2 for 2%):",
+            parse_mode=ParseMode.HTML
+        )
+        context.user_data['setting'] = 'slippage'
+    
+    elif data == "set_stoploss":
+        await query.edit_message_text(
+            "<b>🛑 Set Stop Loss</b>\n\nSend the stop loss percentage (e.g., 20 for 20%):",
+            parse_mode=ParseMode.HTML
+        )
+        context.user_data['setting'] = 'stoploss'
+    
+    elif data == "set_takeprofit":
+        await query.edit_message_text(
+            "<b>🎯 Set Take Profit</b>\n\nSend the multiplier (e.g., 3 for 3x):",
+            parse_mode=ParseMode.HTML
+        )
+        context.user_data['setting'] = 'takeprofit'
 
 # ═══════════════════════════════════════════════════════════
 # MESSAGE HANDLER
 # ═══════════════════════════════════════════════════════════
 async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
+    
+    # Handle settings input
+    if 'setting' in context.user_data:
+        setting = context.user_data['setting']
+        try:
+            value = float(text)
+            user_id = update.effective_user.id
+            
+            conn = sqlite3.connect(DATABASE_PATH)
+            c = conn.cursor()
+            
+            if setting == 'slippage':
+                c.execute("INSERT OR REPLACE INTO user_settings (user_id, default_slippage) VALUES (?, ?)", (user_id, value))
+                await update.message.reply_text(f"✅ Slippage set to {value}%", reply_markup=get_main_menu_keyboard())
+            elif setting == 'stoploss':
+                c.execute("INSERT OR REPLACE INTO user_settings (user_id, stop_loss_pct) VALUES (?, ?)", (user_id, value))
+                await update.message.reply_text(f"✅ Stop Loss set to {value}%", reply_markup=get_main_menu_keyboard())
+            elif setting == 'takeprofit':
+                c.execute("INSERT OR REPLACE INTO user_settings (user_id, take_profit_mult) VALUES (?, ?)", (user_id, value))
+                await update.message.reply_text(f"✅ Take Profit set to {value}x", reply_markup=get_main_menu_keyboard())
+            
+            conn.commit()
+            conn.close()
+            del context.user_data['setting']
+            return
+        except ValueError:
+            await update.message.reply_text("❌ Invalid number. Try again.")
+            return
+    
+    # Handle token addresses
     if len(text) >= 32 and len(text) <= 44:
         context.args = [text]
         await load_token_command(update, context)
+
+# ═══════════════════════════════════════════════════════════
+# SET BOT COMMANDS & DESCRIPTION
+# ═══════════════════════════════════════════════════════════
+async def set_bot_commands(application: Application):
+    """Set the bot's command list and description shown in Telegram."""
+    commands = [
+        BotCommand("start", "🚀 Main menu & welcome"),
+        BotCommand("load", "🔍 Load a Solana token by address"),
+        BotCommand("dashboard", "📊 Token overview with chart"),
+        BotCommand("buy", "🟢 Buy tokens with SOL"),
+        BotCommand("sell", "🔴 Sell tokens for SOL"),
+        BotCommand("wallet_create", "🔐 Create new Solana wallet"),
+        BotCommand("wallet_import", "🔑 Import existing wallet"),
+        BotCommand("wallet_balance", "💰 Check wallet balance"),
+        BotCommand("positions", "📋 View open positions"),
+        BotCommand("phase", "📈 Set market maker phase"),
+        BotCommand("settings", "⚙️ Configure trading parameters"),
+        BotCommand("help", "❓ Help & guides"),
+        BotCommand("support", "💬 Contact support"),
+    ]
+    
+    await application.bot.set_my_commands(commands, scope=BotCommandScopeDefault())
+    await application.bot.set_my_description(BOT_DESCRIPTION)
+    await application.bot.set_my_short_description(BOT_SHORT_DESCRIPTION)
 
 # ═══════════════════════════════════════════════════════════
 # MAIN
@@ -800,17 +1212,30 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def main():
     init_db()
     
+    if not TELEGRAM_BOT_TOKEN or TELEGRAM_BOT_TOKEN == "YOUR_BOT_TOKEN_HERE":
+        logger.error("❌ TELEGRAM_BOT_TOKEN not set! Check your .env file.")
+        return
+    
     application = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
     
+    # Register command handlers
     application.add_handler(CommandHandler("start", start_command))
+    application.add_handler(CommandHandler("help", help_command))
+    application.add_handler(CommandHandler("support", support_command))
     application.add_handler(CommandHandler("load", load_token_command))
     application.add_handler(CommandHandler("dashboard", dashboard_command))
     application.add_handler(CommandHandler("buy", buy_token_command))
+    application.add_handler(CommandHandler("sell", sell_token_command))
     application.add_handler(CommandHandler("wallet_create", wallet_create_command))
     application.add_handler(CommandHandler("wallet_import", wallet_import_command))
     application.add_handler(CommandHandler("wallet_balance", wallet_balance_command))
+    application.add_handler(CommandHandler("positions", positions_command))
+    application.add_handler(CommandHandler("settings", settings_command))
     application.add_handler(CallbackQueryHandler(callback_handler))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, message_handler))
+    
+    # Set bot commands and description
+    application.post_init = lambda app: set_bot_commands(app)
     
     logger.info("🐂 APEX DESK Bot starting on MAINNET...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
