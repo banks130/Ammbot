@@ -1,0 +1,8 @@
+python-telegram-bot>=20.6
+aiohttp>=3.9
+solana>=0.30.0
+solders>=0.18.0
+jupiter-py>=0.1.0
+base58>=2.1.0
+matplotlib>=3.8.0
+numpy>=1.26.0
