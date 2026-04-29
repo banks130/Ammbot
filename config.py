@@ -108,6 +108,16 @@ ENABLE_WALLET_IMPORT = os.getenv("ENABLE_WALLET_IMPORT", "true").lower() == "tru
 ENABLE_TOKEN_ANALYSIS = os.getenv("ENABLE_TOKEN_ANALYSIS", "true").lower() == "true"
 
 # ═══════════════════════════════════════════════════════════
+# MM TRACKER CONFIGURATION
+# ═══════════════════════════════════════════════════════════
+TRACKER_CHANNEL_ID = os.getenv("TRACKER_CHANNEL_ID", "")
+TRACKER_CHECK_INTERVAL = int(os.getenv("TRACKER_CHECK_INTERVAL", "30"))
+TRACKER_MIN_LIQUIDITY = float(os.getenv("TRACKER_MIN_LIQUIDITY", "5000"))
+TRACKER_MIN_VOLUME = float(os.getenv("TRACKER_MIN_VOLUME", "10000"))
+TRACKER_MULTIPLIERS_RAW = os.getenv("TRACKER_MULTIPLIERS", "2,4,8,16,32,64,128")
+TRACKER_MULTIPLIERS = [float(x.strip()) for x in TRACKER_MULTIPLIERS_RAW.split(",") if x.strip()]
+
+# ═══════════════════════════════════════════════════════════
 # VALIDATION
 # ═══════════════════════════════════════════════════════════
 if not TELEGRAM_BOT_TOKEN:
@@ -117,3 +127,13 @@ if ADMIN_IDS:
     print(f"✅ Admin notifications enabled for IDs: {ADMIN_IDS}")
 else:
     print("⚠️ No ADMIN_IDS configured — admin notifications disabled")
+
+if TRACKER_CHANNEL_ID:
+    print(f"✅ MM Tracker alerts will post to: {TRACKER_CHANNEL_ID}")
+else:
+    print("⚠️ No TRACKER_CHANNEL_ID set — tracker alerts disabled")
+
+print(f"🔍 Tracker config: check every {TRACKER_CHECK_INTERVAL}s, min liq ${TRACKER_MIN_LIQUIDITY}, min vol ${TRACKER_MIN_VOLUME}")
+print(f"📊 Tracking multipliers: {TRACKER_MULTIPLIERS}")
+print(f"🌐 Network: {NETWORK}")
+print(f"📡 RPC: {SOLANA_RPC_URL[:50]}...")
