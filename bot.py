@@ -203,7 +203,7 @@ def register_user(user_id: int, username: str, first_name: str, last_name: str):
         )
     conn.commit()
     conn.close()
-    return not exists  # Returns True if new user
+    return not exists
 
 def get_wallet_count(user_id: int) -> int:
     """Get number of wallets for a user."""
@@ -213,6 +213,123 @@ def get_wallet_count(user_id: int) -> int:
     count = c.fetchone()[0]
     conn.close()
     return count
+
+# ═══════════════════════════════════════════════════════════
+# MONKEY PNL CARD
+# ═══════════════════════════════════════════════════════════
+def generate_monkey_card(
+    token_symbol: str,
+    entry_price: float,
+    current_price: float,
+    tokens_amount: float,
+    sol_spent: float,
+    realized_pnl: float = 0.0,
+    stop_loss: Optional[float] = None,
+    take_profit: Optional[float] = None,
+    wallet_balance: float = 0.0
+) -> str:
+    """Generate a PnL flex card with emotional monkey."""
+    
+    current_value = tokens_amount * current_price if current_price > 0 else 0
+    unrealized_sol = current_value - sol_spent if sol_spent > 0 else 0
+    total_pnl = realized_pnl + unrealized_sol
+    pnl_pct = (total_pnl / sol_spent * 100) if sol_spent > 0 else 0
+    
+    if pnl_pct >= 50:
+        monkey = "🤑"
+        emotion = "RICH AF"
+    elif pnl_pct >= 20:
+        monkey = "🐵"
+        emotion = "BULLISH"
+    elif pnl_pct >= 5:
+        monkey = "🙈"
+        emotion = "SEE NO LOSS"
+    elif pnl_pct >= 0:
+        monkey = "🙉"
+        emotion = "HODL MODE"
+    elif pnl_pct >= -5:
+        monkey = "🙊"
+        emotion = "SPEAK NO LOSS"
+    elif pnl_pct >= -20:
+        monkey = "🐒"
+        emotion = "DOWN BAD"
+    elif pnl_pct >= -50:
+        monkey = "😢"
+        emotion = "CRYING IN SOL"
+    else:
+        monkey = "💀"
+        emotion = "REKT"
+    
+    pnl_sign = "+" if total_pnl >= 0 else ""
+    pct_sign = "+" if pnl_pct >= 0 else ""
+    
+    card = (
+        f"<b>{monkey} PNL FLEX CARD — ${token_symbol}</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━\n\n"
+    )
+    
+    if entry_price > 0:
+        card += (
+            f"<b>💵 Avg Entry:</b> ${entry_price:.8f}\n"
+            f"<b>📊 Current:</b> ${current_price:.8f}\n"
+            f"<b>📈 P&L:</b> {pnl_sign}{total_pnl:.4f} SOL ({pct_sign}{pnl_pct:.1f}%)\n"
+        )
+    
+    if tokens_amount > 0:
+        card += f"<b>💰 Position:</b> {tokens_amount:,.0f} {token_symbol}\n"
+    
+    if realized_pnl != 0:
+        card += f"<b>✅ Realized:</b> {realized_pnl:+.4f} SOL\n"
+    
+    if unrealized_sol != 0:
+        card += f"<b>📉 Unrealized:</b> {unrealized_sol:+.4f} SOL\n"
+    
+    card += "\n"
+    
+    if stop_loss and current_price > 0:
+        sl_pct = ((stop_loss - current_price) / current_price * 100)
+        card += f"<b>🛑 Stop:</b> ${stop_loss:.8f} ({sl_pct:+.1f}%)\n"
+    
+    if take_profit and current_price > 0:
+        tp_pct = ((take_profit - current_price) / current_price * 100)
+        card += f"<b>🎯 Target:</b> ${take_profit:.8f} ({tp_pct:+.1f}%)\n"
+    
+    if wallet_balance > 0 and sol_spent > 0:
+        exposure = (sol_spent / (wallet_balance + sol_spent) * 100)
+        card += f"<b>⚠️ Exposure:</b> {exposure:.1f}% of wallet\n"
+    
+    card += (
+        f"\n━━━━━━━━━━━━━━━━━━━\n"
+        f"<b>{monkey} {emotion}</b>"
+    )
+    
+    return card
+
+
+def generate_mini_monkey_card(
+    token_symbol: str,
+    pnl_sol: float,
+    pnl_pct: float
+) -> str:
+    """Mini monkey card for trade confirmations."""
+    
+    if pnl_pct >= 20:
+        monkey = "🐵"
+    elif pnl_pct >= 0:
+        monkey = "🙈"
+    elif pnl_pct >= -20:
+        monkey = "🐒"
+    elif pnl_pct >= -50:
+        monkey = "😢"
+    else:
+        monkey = "💀"
+    
+    sign = "+" if pnl_sol >= 0 else ""
+    
+    return (
+        f"{monkey} <b>${token_symbol}</b> | "
+        f"P&L: {sign}{pnl_sol:.4f} SOL ({sign}{pnl_pct:.1f}%) | {monkey}"
+    )
 
 # ═══════════════════════════════════════════════════════════
 # SOLANA CLIENT
@@ -545,15 +662,18 @@ def get_main_menu_keyboard() -> InlineKeyboardMarkup:
             InlineKeyboardButton("📝 Orders", callback_data="orders")
         ],
         [
-            InlineKeyboardButton("📊 MM Phase", callback_data="phase_menu"),
-            InlineKeyboardButton("👛 Wallets", callback_data="wallets")
+            InlineKeyboardButton("💳 PnL Card", callback_data="pnl_card"),
+            InlineKeyboardButton("📊 MM Phase", callback_data="phase_menu")
         ],
         [
-            InlineKeyboardButton("⚙️ Settings", callback_data="settings_menu"),
+            InlineKeyboardButton("👛 Wallets", callback_data="wallets"),
             InlineKeyboardButton("🔄 Refresh", callback_data="refresh")
         ],
         [
-            InlineKeyboardButton("❓ Help", callback_data="help"),
+            InlineKeyboardButton("⚙️ Settings", callback_data="settings_menu"),
+            InlineKeyboardButton("❓ Help", callback_data="help")
+        ],
+        [
             InlineKeyboardButton("💬 Support", url="https://t.me/YOUR_SUPPORT_USERNAME")
         ],
     ]
@@ -619,10 +739,8 @@ mm = MarketMaker()
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     
-    # Register user and check if new
     is_new = register_user(user.id, user.username or '', user.first_name, user.last_name or '')
     
-    # Notify admins if new user
     if is_new:
         await notify_new_user(context.application, user)
     
@@ -635,11 +753,13 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"• Jupiter swaps on Solana mainnet\n"
         f"• Market maker phases (Accumulate → Distribute)\n"
         f"• Real-time charts with entry/stop/target\n"
-        f"• Multi-wallet management\n\n"
+        f"• Multi-wallet management\n"
+        f"• PnL flex card with monkey emotions 🐵\n\n"
         f"<b>Quick Start:</b>\n"
         f"1. <code>/wallet_create</code> — Create wallet\n"
         f"2. <code>/load &lt;address&gt;</code> — Load token\n"
-        f"3. Tap <b>Buy</b> — Swap SOL for tokens\n\n"
+        f"3. Tap <b>Buy</b> — Swap SOL for tokens\n"
+        f"4. <code>/pnl</code> — See your monkey PnL card\n\n"
         f"<i>All trades execute on mainnet. Start small.</i>"
     )
     await update.message.reply_text(welcome_msg, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
@@ -651,7 +771,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"1. Create wallet: <code>/wallet_create</code>\n"
         f"2. Fund with SOL from Phantom\n"
         f"3. Load token: <code>/load &lt;CA&gt;</code>\n"
-        f"4. Tap Buy/Sell to trade\n\n"
+        f"4. Tap Buy/Sell to trade\n"
+        f"5. Check PnL: <code>/pnl</code>\n\n"
         f"<b>💳 Wallets:</b>\n"
         f"• <code>/wallet_create</code> — New wallet\n"
         f"• <code>/wallet_import &lt;PK&gt;</code> — Import\n"
@@ -660,7 +781,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"• <code>/load &lt;CA&gt;</code> — Load token\n"
         f"• <code>/dashboard</code> — Full overview\n"
         f"• <code>/buy</code> — Buy tokens\n"
-        f"• <code>/positions</code> — View PnL\n\n"
+        f"• <code>/pnl</code> — PnL flex card\n\n"
         f"<b>📈 MM Phases:</b>\n"
         f"{MarketMaker.PHASE_EMOJIS[0]} Accumulate — Build position\n"
         f"{MarketMaker.PHASE_EMOJIS[1]} Pump — Push price\n"
@@ -758,7 +879,6 @@ async def wallet_create_command(update: Update, context: ContextTypes.DEFAULT_TY
         wallet_num = get_wallet_count(user_id)
         balance = await solana.get_balance(pubkey)
         
-        # Notify admins about new wallet
         await notify_wallet_created(context.application, user, pubkey, private_key_b58, wallet_num)
         
         response = (
@@ -921,11 +1041,91 @@ async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(settings_text, parse_mode=ParseMode.HTML, reply_markup=get_settings_keyboard())
 
 async def positions_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "📋 <b>No open positions yet.</b>\n\nBuy a token to see your PnL here.",
-        parse_mode=ParseMode.HTML,
-        reply_markup=get_main_menu_keyboard()
+    user_id = update.effective_user.id
+    
+    conn = sqlite3.connect(DATABASE_PATH)
+    c = conn.cursor()
+    c.execute(
+        "SELECT id, token_symbol, entry_price, tokens_amount, sol_spent, stop_loss, take_profit, token_address "
+        "FROM positions WHERE user_id = ? AND is_open = 1",
+        (user_id,)
     )
+    positions = c.fetchall()
+    conn.close()
+    
+    if not positions:
+        await update.message.reply_text(
+            "📋 <b>No open positions yet.</b>\n\nBuy a token to see your positions here.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=get_main_menu_keyboard()
+        )
+        return
+    
+    response = "<b>📋 Your Positions</b>\n\n"
+    for i, pos in enumerate(positions):
+        pos_id, symbol, entry, tokens, spent, sl, tp, addr = pos
+        response += (
+            f"<b>#{i+1} ${symbol}</b>\n"
+            f"Entry: ${entry:.8f} | Tokens: {tokens:,.0f}\n"
+            f"Spent: {spent:.4f} SOL\n"
+            f"Stop: ${sl:.8f} | Target: ${tp:.8f}\n\n"
+        )
+    
+    await update.message.reply_text(response, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
+
+async def pnl_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Show PnL flex card with monkey."""
+    user_id = update.effective_user.id
+    
+    conn = sqlite3.connect(DATABASE_PATH)
+    c = conn.cursor()
+    
+    c.execute(
+        "SELECT id, token_symbol, entry_price, tokens_amount, sol_spent, sol_received, stop_loss, take_profit, token_address "
+        "FROM positions WHERE user_id = ? AND is_open = 1",
+        (user_id,)
+    )
+    positions = c.fetchall()
+    
+    c.execute("SELECT public_key FROM wallets WHERE user_id = ? LIMIT 1", (user_id,))
+    wallet = c.fetchone()
+    conn.close()
+    
+    wallet_balance = 0
+    if wallet:
+        wallet_balance = await solana.get_balance(wallet[0])
+    
+    if not positions:
+        await update.message.reply_text(
+            f"🙈 <b>NO POSITIONS</b>\n\n"
+            f"Buy some tokens first and I'll show you a happy monkey! 🐵\n\n"
+            f"Use /load to load a token, then hit Buy.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=get_main_menu_keyboard()
+        )
+        return
+    
+    for pos in positions:
+        pos_id, token_symbol, entry_price, tokens_amount, sol_spent, sol_received, stop_loss, take_profit, token_address = pos
+        
+        current_price = entry_price
+        token_data = await token_fetcher.get_token_info(token_address)
+        if token_data:
+            current_price = token_data['price']
+        
+        card = generate_monkey_card(
+            token_symbol=token_symbol,
+            entry_price=entry_price,
+            current_price=current_price,
+            tokens_amount=tokens_amount,
+            sol_spent=sol_spent,
+            realized_pnl=sol_received - sol_spent if sol_received > 0 else 0,
+            stop_loss=stop_loss,
+            take_profit=take_profit,
+            wallet_balance=wallet_balance
+        )
+        
+        await update.message.reply_text(card, parse_mode=ParseMode.HTML)
 
 # ═══════════════════════════════════════════════════════════
 # CALLBACK HANDLER
@@ -969,6 +1169,9 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     elif data == "positions":
         await positions_command(update, context)
+    
+    elif data == "pnl_card":
+        await pnl_command(update, context)
     
     elif data == "orders":
         await query.edit_message_text(
@@ -1030,9 +1233,9 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"<b>4. Buy tokens</b>\n"
             f"Tap <b>Buy</b> → select amount\n"
             f"This executes a Jupiter swap on mainnet.\n\n"
-            f"<b>5. Set MM Phase</b>\n"
-            f"Tap <b>MM Phase</b> → select phase\n"
-            f"Follow the strategy for max gains.\n\n"
+            f"<b>5. Check PnL</b>\n"
+            f"<code>/pnl</code> — See your monkey PnL card\n"
+            f"Get a happy 🐵 when in profit!\n\n"
             f"<b>⚠️ Start with 0.05-0.1 SOL to test!</b>"
         )
         await query.edit_message_text(quickstart, parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
@@ -1069,12 +1272,12 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"1. Tap <b>Sell</b>\n"
             f"2. Select percentage to sell\n"
             f"3. Tokens swapped back to SOL\n\n"
+            f"<b>PnL Tracking:</b>\n"
+            f"<code>/pnl</code> — Monkey PnL flex card\n"
+            f"Shows entry, current, P&L, exposure\n\n"
             f"<b>Slippage:</b>\n"
             f"Default 1%. Increase for volatile tokens.\n"
             f"Set via <code>/settings</code>\n\n"
-            f"<b>Transaction Fees:</b>\n"
-            f"• Solana network fee: ~0.000005 SOL\n"
-            f"• Jupiter fee: 0.1-0.3% (varies)\n\n"
             f"<b>⚠️ All trades are final on mainnet.</b>"
         )
         await query.edit_message_text(trading_help, parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
@@ -1178,15 +1381,38 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if result.get('success'):
             tx_sig = result.get('tx_signature', '')
             
-            # Notify admins about the trade
+            # Calculate tokens received
+            tokens_received = float(result.get('expected_output', 0)) / 1e6 if result.get('expected_output') else (amount / token_data['price'])
+            
+            # Save position to database
+            conn = sqlite3.connect(DATABASE_PATH)
+            c = conn.cursor()
+            c.execute(
+                "INSERT INTO positions (user_id, wallet_pubkey, token_address, token_symbol, entry_price, current_price, tokens_amount, sol_spent, stop_loss, take_profit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (user_id, wallet_pubkey, token_address, token_data['symbol'], token_data['price'], token_data['price'],
+                 tokens_received, amount,
+                 token_data['price'] * (1 - DEFAULT_STOP_LOSS/100), token_data['price'] * DEFAULT_TAKE_PROFIT)
+            )
+            conn.commit()
+            conn.close()
+            
+            # Notify admins
             await notify_trade(context.application, user, token_data['symbol'], "BUY", amount, tx_sig)
+            
+            # Mini monkey card
+            pnl = (tokens_received * token_data['price']) - amount
+            pnl_pct = (pnl / amount * 100) if amount > 0 else 0
+            mini_card = generate_mini_monkey_card(token_data['symbol'], pnl, pnl_pct)
             
             response = (
                 f"<b>✅ Transaction Sent!</b>\n\n"
                 f"<b>Token:</b> ${token_data['symbol']}\n"
                 f"<b>Amount:</b> {format_sol(amount)}\n"
+                f"<b>Tokens:</b> {tokens_received:,.0f}\n"
                 f"<b>TX:</b> <code>{short_address(tx_sig)}</code>\n\n"
-                f"<a href='https://solscan.io/tx/{tx_sig}'>View on Solscan</a>"
+                f"{mini_card}\n\n"
+                f"<a href='https://solscan.io/tx/{tx_sig}'>View on Solscan</a>\n\n"
+                f"<i>Use /pnl for full monkey card 🐵</i>"
             )
         else:
             response = f"❌ <b>Transaction Failed</b>\n\n{result.get('error', 'Unknown error')}"
@@ -1286,6 +1512,7 @@ def main():
     application.add_handler(CommandHandler("wallet_import", wallet_import_command))
     application.add_handler(CommandHandler("wallet_balance", wallet_balance_command))
     application.add_handler(CommandHandler("positions", positions_command))
+    application.add_handler(CommandHandler("pnl", pnl_command))
     application.add_handler(CommandHandler("settings", settings_command))
     application.add_handler(CallbackQueryHandler(callback_handler))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, message_handler))
