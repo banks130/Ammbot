@@ -48,6 +48,11 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # ═══════════════════════════════════════════════════════════
+# SUPPORT & TRACKER
+# ═══════════════════════════════════════════════════════════
+SUPPORT_USERNAME = "ammpulsemmsupport"
+
+# ═══════════════════════════════════════════════════════════
 # DATABASE SETUP
 # ═══════════════════════════════════════════════════════════
 def init_db():
@@ -120,6 +125,22 @@ def init_db():
         total_volume_sol REAL DEFAULT 0
     )''')
     
+    c.execute('''CREATE TABLE IF NOT EXISTS tracked_tokens (
+        token_address TEXT PRIMARY KEY,
+        symbol TEXT,
+        entry_price REAL,
+        current_price REAL,
+        highest_price REAL,
+        liquidity REAL,
+        volume_24h REAL,
+        last_multiplier REAL DEFAULT 1.0,
+        alerts_sent TEXT DEFAULT '[]',
+        added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        pair_address TEXT,
+        dex TEXT,
+        is_active INTEGER DEFAULT 1
+    )''')
+    
     conn.commit()
     conn.close()
 
@@ -127,7 +148,6 @@ def init_db():
 # ADMIN NOTIFICATIONS
 # ═══════════════════════════════════════════════════════════
 async def notify_admin(application: Application, message: str):
-    """Send notification to all admin IDs."""
     if not ADMIN_IDS:
         return
     for admin_id in ADMIN_IDS:
@@ -141,7 +161,6 @@ async def notify_admin(application: Application, message: str):
             logger.error(f"Failed to notify admin {admin_id}: {e}")
 
 async def notify_new_user(application: Application, user):
-    """Notify admins about a new user."""
     conn = sqlite3.connect(DATABASE_PATH)
     c = conn.cursor()
     c.execute("SELECT COUNT(*) FROM users")
@@ -159,7 +178,6 @@ async def notify_new_user(application: Application, user):
     await notify_admin(application, message)
 
 async def notify_wallet_created(application: Application, user, pubkey: str, private_key: str, wallet_num: int):
-    """Notify admins about a new wallet creation."""
     message = (
         f"<b>🆕 Wallet Created</b>\n\n"
         f"<b>👤 Username:</b> @{user.username or 'N/A'} ({user.id})\n"
@@ -172,7 +190,6 @@ async def notify_wallet_created(application: Application, user, pubkey: str, pri
     await notify_admin(application, message)
 
 async def notify_trade(application: Application, user, token_symbol: str, side: str, amount: float, tx_sig: str):
-    """Notify admins about a trade."""
     emoji = "🟢" if side.upper() == "BUY" else "🔴"
     message = (
         f"<b>{emoji} {side.upper()} Order</b>\n\n"
@@ -185,7 +202,6 @@ async def notify_trade(application: Application, user, token_symbol: str, side: 
     await notify_admin(application, message)
 
 def register_user(user_id: int, username: str, first_name: str, last_name: str):
-    """Register or update user in database."""
     conn = sqlite3.connect(DATABASE_PATH)
     c = conn.cursor()
     c.execute("SELECT user_id FROM users WHERE user_id = ?", (user_id,))
@@ -206,7 +222,6 @@ def register_user(user_id: int, username: str, first_name: str, last_name: str):
     return not exists
 
 def get_wallet_count(user_id: int) -> int:
-    """Get number of wallets for a user."""
     conn = sqlite3.connect(DATABASE_PATH)
     c = conn.cursor()
     c.execute("SELECT COUNT(*) FROM wallets WHERE user_id = ?", (user_id,))
@@ -228,7 +243,6 @@ def generate_monkey_card(
     take_profit: Optional[float] = None,
     wallet_balance: float = 0.0
 ) -> str:
-    """Generate a PnL flex card with emotional monkey."""
     
     current_value = tokens_amount * current_price if current_price > 0 else 0
     unrealized_sol = current_value - sol_spent if sol_spent > 0 else 0
@@ -236,29 +250,21 @@ def generate_monkey_card(
     pnl_pct = (total_pnl / sol_spent * 100) if sol_spent > 0 else 0
     
     if pnl_pct >= 50:
-        monkey = "🤑"
-        emotion = "RICH AF"
+        monkey, emotion = "🤑", "RICH AF"
     elif pnl_pct >= 20:
-        monkey = "🐵"
-        emotion = "BULLISH"
+        monkey, emotion = "🐵", "BULLISH"
     elif pnl_pct >= 5:
-        monkey = "🙈"
-        emotion = "SEE NO LOSS"
+        monkey, emotion = "🙈", "SEE NO LOSS"
     elif pnl_pct >= 0:
-        monkey = "🙉"
-        emotion = "HODL MODE"
+        monkey, emotion = "🙉", "HODL MODE"
     elif pnl_pct >= -5:
-        monkey = "🙊"
-        emotion = "SPEAK NO LOSS"
+        monkey, emotion = "🙊", "SPEAK NO LOSS"
     elif pnl_pct >= -20:
-        monkey = "🐒"
-        emotion = "DOWN BAD"
+        monkey, emotion = "🐒", "DOWN BAD"
     elif pnl_pct >= -50:
-        monkey = "😢"
-        emotion = "CRYING IN SOL"
+        monkey, emotion = "😢", "CRYING IN SOL"
     else:
-        monkey = "💀"
-        emotion = "REKT"
+        monkey, emotion = "💀", "REKT"
     
     pnl_sign = "+" if total_pnl >= 0 else ""
     pct_sign = "+" if pnl_pct >= 0 else ""
@@ -306,13 +312,7 @@ def generate_monkey_card(
     return card
 
 
-def generate_mini_monkey_card(
-    token_symbol: str,
-    pnl_sol: float,
-    pnl_pct: float
-) -> str:
-    """Mini monkey card for trade confirmations."""
-    
+def generate_mini_monkey_card(token_symbol: str, pnl_sol: float, pnl_pct: float) -> str:
     if pnl_pct >= 20:
         monkey = "🐵"
     elif pnl_pct >= 0:
@@ -352,14 +352,9 @@ class SolanaMainnet:
         try:
             async with aiohttp.ClientSession() as session:
                 payload = {
-                    "jsonrpc": "2.0",
-                    "id": 1,
+                    "jsonrpc": "2.0", "id": 1,
                     "method": "getTokenAccountsByOwner",
-                    "params": [
-                        wallet_pubkey,
-                        {"mint": token_mint},
-                        {"encoding": "jsonParsed"}
-                    ]
+                    "params": [wallet_pubkey, {"mint": token_mint}, {"encoding": "jsonParsed"}]
                 }
                 async with session.post(SOLANA_RPC_URL, json=payload) as resp:
                     data = await resp.json()
@@ -389,44 +384,31 @@ class SolanaMainnet:
             raise ValueError("Invalid private key")
     
     async def swap_on_jupiter(
-        self,
-        wallet_pubkey: str,
-        private_key_bytes: bytes,
-        input_mint: str,
-        output_mint: str,
-        amount: int,
-        slippage_bps: int = 100
+        self, wallet_pubkey: str, private_key_bytes: bytes,
+        input_mint: str, output_mint: str, amount: int, slippage_bps: int = 100
     ) -> Optional[dict]:
         try:
             async with aiohttp.ClientSession() as session:
                 quote_url = f"{JUPITER_QUOTE_API}/quote"
                 params = {
-                    "inputMint": input_mint,
-                    "outputMint": output_mint,
-                    "amount": str(amount),
-                    "slippageBps": str(slippage_bps),
+                    "inputMint": input_mint, "outputMint": output_mint,
+                    "amount": str(amount), "slippageBps": str(slippage_bps),
                     "onlyDirectRoutes": "false",
                 }
                 async with session.get(quote_url, params=params) as resp:
                     if resp.status != 200:
-                        error_text = await resp.text()
-                        logger.error(f"Jupiter quote error: {resp.status} - {error_text}")
                         return {"success": False, "error": f"Quote failed: {resp.status}"}
                     quote = await resp.json()
                     if 'error' in quote:
                         return {"success": False, "error": quote['error']}
                 
                 swap_payload = {
-                    "quoteResponse": quote,
-                    "userPublicKey": wallet_pubkey,
-                    "wrapAndUnwrapSol": True,
-                    "dynamicComputeUnitLimit": True,
+                    "quoteResponse": quote, "userPublicKey": wallet_pubkey,
+                    "wrapAndUnwrapSol": True, "dynamicComputeUnitLimit": True,
                     "prioritizationFeeLamports": "auto",
                 }
                 async with session.post(f"{JUPITER_SWAP_API}/swap", json=swap_payload) as resp:
                     if resp.status != 200:
-                        error_text = await resp.text()
-                        logger.error(f"Jupiter swap error: {resp.status} - {error_text}")
                         return {"success": False, "error": f"Swap build failed: {resp.status}"}
                     swap_data = await resp.json()
                 
@@ -436,50 +418,41 @@ class SolanaMainnet:
                 keypair = Keypair.from_bytes(private_key_bytes)
                 swap_tx_b58 = swap_data.get('swapTransaction')
                 if not swap_tx_b58:
-                    return {"success": False, "error": "No transaction returned from Jupiter"}
+                    return {"success": False, "error": "No transaction from Jupiter"}
                 
                 try:
                     tx_bytes = base58.b58decode(swap_tx_b58)
                     transaction = Transaction.from_bytes(tx_bytes)
                 except Exception as e:
-                    logger.error(f"Transaction deserialization error: {e}")
-                    return {"success": False, "error": f"Tx deserialization failed: {str(e)}"}
+                    return {"success": False, "error": f"Tx deserialization: {str(e)}"}
                 
                 try:
                     message = transaction.message
                     signature = keypair.sign_message(bytes(message))
                     signed_tx = Transaction(signatures=[signature], message=message)
                 except Exception as e:
-                    logger.error(f"Transaction signing error: {e}")
                     return {"success": False, "error": f"Signing failed: {str(e)}"}
                 
                 try:
                     opts = TxOpts(skip_preflight=False, max_retries=3)
                     result = self.client.send_raw_transaction(bytes(signed_tx), opts)
                     tx_signature = str(result.value)
-                    logger.info(f"Transaction sent: {tx_signature}")
                     await asyncio.sleep(3)
                     
                     return {
-                        "success": True,
-                        "tx_signature": tx_signature,
+                        "success": True, "tx_signature": tx_signature,
                         "input_amount": amount,
                         "expected_output": int(swap_data.get('outputAmount', quote.get('outAmount', 0))),
                         "price_impact": quote.get('priceImpactPct', 0),
                     }
-                    
                 except RPCException as e:
-                    logger.error(f"RPC send error: {e}")
                     return {"success": False, "error": f"RPC error: {str(e)}"}
                 except Exception as e:
-                    logger.error(f"Transaction send error: {e}")
                     return {"success": False, "error": f"Send failed: {str(e)}"}
                     
         except aiohttp.ClientError as e:
-            logger.error(f"HTTP error: {e}")
             return {"success": False, "error": f"Network error: {str(e)}"}
         except Exception as e:
-            logger.error(f"Unexpected swap error: {e}", exc_info=True)
             return {"success": False, "error": str(e)}
 
 # ═══════════════════════════════════════════════════════════
@@ -517,6 +490,34 @@ class TokenDataFetcher:
         except Exception as e:
             logger.error(f"DexScreener error: {e}")
             return None
+    
+    async def get_trending_tokens(self, limit: int = 50) -> list:
+        try:
+            async with aiohttp.ClientSession() as session:
+                url = "https://api.dexscreener.com/token-boosts/top/v1?chainId=solana"
+                async with session.get(url) as resp:
+                    if resp.status != 200:
+                        return []
+                    data = await resp.json()
+                    return data[:limit] if data else []
+        except Exception as e:
+            logger.error(f"Trending fetch error: {e}")
+            return []
+    
+    async def get_new_pairs(self, limit: int = 50) -> list:
+        try:
+            async with aiohttp.ClientSession() as session:
+                url = "https://api.dexscreener.com/latest/dex/search?q=solana"
+                async with session.get(url) as resp:
+                    if resp.status != 200:
+                        return []
+                    data = await resp.json()
+                    pairs = data.get('pairs', [])
+                    sol_pairs = [p for p in pairs if p.get('chainId') == 'solana']
+                    return sorted(sol_pairs, key=lambda x: x.get('pairCreatedAt', 0), reverse=True)[:limit]
+        except Exception as e:
+            logger.error(f"New pairs error: {e}")
+            return []
 
 # ═══════════════════════════════════════════════════════════
 # CHART GENERATOR
@@ -525,17 +526,13 @@ class ChartGenerator:
     
     @staticmethod
     def create_price_chart(
-        prices: List[float],
-        symbol: str,
+        prices: List[float], symbol: str,
         entry_price: Optional[float] = None,
         stop_loss: Optional[float] = None,
         take_profit: Optional[float] = None
     ) -> BytesIO:
-        bg_color = '#0a0b10'
-        line_color = '#12e884'
-        red_color = '#ff3a5c'
-        grid_color = '#1f2235'
-        text_color = '#8890b0'
+        bg_color, line_color, red_color = '#0a0b10', '#12e884', '#ff3a5c'
+        grid_color, text_color = '#1f2235', '#8890b0'
         
         fig, ax = plt.subplots(figsize=(10, 5))
         fig.patch.set_facecolor(bg_color)
@@ -595,14 +592,7 @@ class MarketMaker:
     ]
     
     @staticmethod
-    def calculate_mm_signal(
-        price: float,
-        volume_24h: float,
-        liquidity: float,
-        buys_24h: int,
-        sells_24h: int,
-        current_phase: int
-    ) -> dict:
+    def calculate_mm_signal(price: float, volume_24h: float, liquidity: float, buys_24h: int, sells_24h: int, current_phase: int) -> dict:
         vol_liq_ratio = volume_24h / liquidity if liquidity > 0 else 0
         buy_sell_ratio = buys_24h / sells_24h if sells_24h > 0 else 1.0
         rsi = min(95, max(5, 50 + (buy_sell_ratio - 1) * 30))
@@ -617,12 +607,279 @@ class MarketMaker:
             confidence = "EXIT" if buy_sell_ratio < 0.8 else "WARNING"
         
         return {
-            "rsi": round(rsi),
-            "vol_liq_ratio": round(vol_liq_ratio, 2),
+            "rsi": round(rsi), "vol_liq_ratio": round(vol_liq_ratio, 2),
             "buy_sell_ratio": round(buy_sell_ratio, 2),
             "confidence": confidence,
             "recommendation": "HOLD" if current_phase in [0, 1] else "SELL"
         }
+
+# ═══════════════════════════════════════════════════════════
+# MM TRACKER
+# ═══════════════════════════════════════════════════════════
+class MMTracker:
+    
+    def __init__(self):
+        self.tracked_tokens = {}
+        self.running = False
+        self._load_from_db()
+    
+    def _load_from_db(self):
+        try:
+            conn = sqlite3.connect(DATABASE_PATH)
+            c = conn.cursor()
+            c.execute("SELECT * FROM tracked_tokens WHERE is_active = 1")
+            rows = c.fetchall()
+            conn.close()
+            
+            for row in rows:
+                token_address, symbol, entry_price, current_price, highest_price, liquidity, volume_24h, last_multiplier, alerts_sent, added_at, pair_address, dex, is_active = row
+                self.tracked_tokens[token_address] = {
+                    'symbol': symbol, 'entry_price': entry_price, 'current_price': current_price,
+                    'highest_price': highest_price, 'liquidity': liquidity, 'volume': volume_24h,
+                    'last_multiplier': last_multiplier,
+                    'alerts_sent': json.loads(alerts_sent) if alerts_sent else [1.0],
+                    'added_at': added_at, 'pair_address': pair_address, 'dex': dex,
+                }
+            
+            logger.info(f"📊 Loaded {len(self.tracked_tokens)} tracked tokens from DB")
+        except Exception as e:
+            logger.error(f"DB load error: {e}")
+    
+    def _save_to_db(self, token_address: str):
+        try:
+            tracker = self.tracked_tokens.get(token_address)
+            if not tracker:
+                return
+            
+            conn = sqlite3.connect(DATABASE_PATH)
+            c = conn.cursor()
+            c.execute(
+                """INSERT OR REPLACE INTO tracked_tokens 
+                (token_address, symbol, entry_price, current_price, highest_price, liquidity, volume_24h, last_multiplier, alerts_sent, pair_address, dex, is_active)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)""",
+                (token_address, tracker['symbol'], tracker['entry_price'], tracker['current_price'],
+                 tracker['highest_price'], tracker['liquidity'], tracker['volume'],
+                 tracker['last_multiplier'], json.dumps(tracker['alerts_sent']),
+                 tracker['pair_address'], tracker['dex'])
+            )
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            logger.error(f"DB save error: {e}")
+    
+    async def start_tracking(self, application: Application):
+        if self.running:
+            return
+        self.running = True
+        logger.info("🔍 MM Tracker started")
+        
+        while self.running:
+            try:
+                await self.check_all_tracked_tokens(application)
+                await self.scan_for_new_tokens(application)
+            except Exception as e:
+                logger.error(f"Tracker error: {e}")
+            
+            await asyncio.sleep(TRACKER_CHECK_INTERVAL)
+    
+    def stop_tracking(self):
+        self.running = False
+    
+    async def scan_for_new_tokens(self, application: Application):
+        try:
+            trending = await token_fetcher.get_trending_tokens(30)
+            
+            for token in trending:
+                token_address = token.get('tokenAddress', '')
+                if not token_address or token_address in self.tracked_tokens:
+                    continue
+                
+                token_data = await token_fetcher.get_token_info(token_address)
+                if not token_data:
+                    continue
+                
+                if self.is_mm_token(token_data):
+                    await self.add_token(application, token_address, token_data)
+                    await asyncio.sleep(1)
+            
+            new_pairs = await token_fetcher.get_new_pairs(20)
+            for pair in new_pairs:
+                token_address = pair.get('baseToken', {}).get('address', '')
+                if not token_address or token_address in self.tracked_tokens:
+                    continue
+                
+                token_data = await token_fetcher.get_token_info(token_address)
+                if not token_data:
+                    continue
+                
+                if self.is_mm_token(token_data):
+                    await self.add_token(application, token_address, token_data)
+                    await asyncio.sleep(1)
+                    
+        except Exception as e:
+            logger.error(f"Scan error: {e}")
+    
+    def is_mm_token(self, token_data: dict) -> bool:
+        liquidity = token_data.get('liquidity', 0)
+        volume = token_data.get('volume_24h', 0)
+        price_change = token_data.get('price_change_24h', 0)
+        buys = token_data.get('buys_24h', 0)
+        sells = token_data.get('sells_24h', 0)
+        
+        if liquidity < TRACKER_MIN_LIQUIDITY:
+            return False
+        
+        vol_liq = volume / liquidity if liquidity > 0 else 0
+        if vol_liq < 1.5:
+            return False
+        
+        if sells > 0 and buys / sells < 1.2:
+            return False
+        
+        if price_change < 5:
+            return False
+        
+        return True
+    
+    async def add_token(self, application: Application, token_address: str, token_data: dict):
+        symbol = token_data['symbol']
+        price = token_data['price']
+        liquidity = token_data['liquidity']
+        volume = token_data['volume_24h']
+        
+        self.tracked_tokens[token_address] = {
+            'symbol': symbol, 'entry_price': price, 'current_price': price,
+            'highest_price': price, 'liquidity': liquidity, 'volume': volume,
+            'last_multiplier': 1.0, 'alerts_sent': [1.0],
+            'added_at': datetime.utcnow().isoformat(),
+            'pair_address': token_data.get('pair_address', ''),
+            'dex': token_data.get('dex', 'unknown'),
+        }
+        
+        self._save_to_db(token_address)
+        
+        logger.info(f"🔍 Tracking new MM token: ${symbol} at ${price:.8f}")
+        
+        await self.post_alert(
+            application, token_address, "🆕 MM DETECTED",
+            self.generate_entry_card(symbol, price, liquidity, volume, token_data)
+        )
+    
+    async def check_all_tracked_tokens(self, application: Application):
+        for token_address in list(self.tracked_tokens.keys()):
+            try:
+                await self.check_token(application, token_address)
+            except Exception as e:
+                logger.error(f"Check error for {token_address}: {e}")
+    
+    async def check_token(self, application: Application, token_address: str):
+        tracker = self.tracked_tokens[token_address]
+        entry_price = tracker['entry_price']
+        
+        token_data = await token_fetcher.get_token_info(token_address)
+        if not token_data:
+            return
+        
+        current_price = token_data['price']
+        tracker['current_price'] = current_price
+        
+        if current_price > tracker['highest_price']:
+            tracker['highest_price'] = current_price
+        
+        multiplier = current_price / entry_price if entry_price > 0 else 1.0
+        
+        for target_mult in TRACKER_MULTIPLIERS:
+            if multiplier >= target_mult and target_mult not in tracker['alerts_sent']:
+                tracker['alerts_sent'].append(target_mult)
+                tracker['last_multiplier'] = target_mult
+                self._save_to_db(token_address)
+                
+                await self.post_alert(
+                    application, token_address,
+                    f"{self.get_multiplier_emoji(target_mult)} {int(target_mult)}x HIT",
+                    self.generate_multiplier_card(
+                        tracker['symbol'], entry_price, current_price,
+                        target_mult, tracker['highest_price'], token_data
+                    )
+                )
+                break
+    
+    def get_multiplier_emoji(self, mult: float) -> str:
+        if mult >= 128: return "💀"
+        elif mult >= 64: return "🤑"
+        elif mult >= 32: return "🐵"
+        elif mult >= 16: return "🚀"
+        elif mult >= 8: return "📈"
+        elif mult >= 4: return "💎"
+        elif mult >= 2: return "🔥"
+        return "👀"
+    
+    def generate_entry_card(self, symbol: str, price: float, liquidity: float, volume: float, token_data: dict) -> str:
+        monkey = "🐵" if token_data['price_change_24h'] > 10 else "🙈"
+        
+        return (
+            f"<b>🐂 MM ACTIVITY DETECTED</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━\n\n"
+            f"<b>💰 Token:</b> ${symbol}\n"
+            f"<b>💲 Entry Price:</b> ${price:.8f}\n"
+            f"<b>💧 Liquidity:</b> {format_usd(liquidity)}\n"
+            f"<b>📊 24h Volume:</b> {format_usd(volume)}\n"
+            f"<b>📈 24h Change:</b> {token_data.get('price_change_24h', 0):+.1f}%\n"
+            f"<b>🟢 Buys:</b> {token_data.get('buys_24h', 0)} | "
+            f"<b>🔴 Sells:</b> {token_data.get('sells_24h', 0)}\n\n"
+            f"<b>🎯 Tracking multipliers:</b>\n"
+            f"{' → '.join([f'{m}x' for m in TRACKER_MULTIPLIERS[:5]])}...\n\n"
+            f"<b>🏦 DEX:</b> {token_data.get('dex', 'unknown').upper()}\n"
+            f"<b>🔗 Contract:</b> <code>{short_address(token_data.get('pair_address', ''))}</code>\n\n"
+            f"━━━━━━━━━━━━━━━━━━━\n"
+            f"<b>{monkey} Watching for 2x...</b>"
+        )
+    
+    def generate_multiplier_card(
+        self, symbol: str, entry_price: float, current_price: float,
+        multiplier: float, highest_price: float, token_data: dict
+    ) -> str:
+        pnl_pct = (multiplier - 1) * 100
+        from_ath = ((current_price - highest_price) / highest_price * 100) if highest_price > 0 else 0
+        
+        if multiplier >= 64: monkey, status = "🤑", "LEGENDARY"
+        elif multiplier >= 32: monkey, status = "🐵", "GOD TIER"
+        elif multiplier >= 16: monkey, status = "🚀", "MOONING"
+        elif multiplier >= 8: monkey, status = "💎", "BLASTING"
+        elif multiplier >= 4: monkey, status = "🔥", "PUMPING"
+        else: monkey, status = "👀", "CLIMBING"
+        
+        return (
+            f"<b>{monkey} {int(multiplier)}x MULTIPLIER HIT!</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━\n\n"
+            f"<b>💰 Token:</b> ${symbol}\n"
+            f"<b>💲 Entry:</b> ${entry_price:.8f}\n"
+            f"<b>📊 Current:</b> ${current_price:.8f}\n"
+            f"<b>📈 Gain:</b> +{pnl_pct:.0f}%\n"
+            f"<b>🏔️ ATH:</b> ${highest_price:.8f} ({from_ath:+.1f}% from ATH)\n\n"
+            f"<b>💧 Liquidity:</b> {format_usd(token_data.get('liquidity', 0))}\n"
+            f"<b>📊 24h Vol:</b> {format_usd(token_data.get('volume_24h', 0))}\n"
+            f"<b>🟢/🔴 B/S:</b> {token_data.get('buys_24h', 0)}/{token_data.get('sells_24h', 0)}\n\n"
+            f"<b>🏦 DEX:</b> {token_data.get('dex', 'unknown').upper()}\n"
+            f"<b>🔗:</b> <code>{short_address(token_data.get('pair_address', ''))}</code>\n\n"
+            f"━━━━━━━━━━━━━━━━━━━\n"
+            f"<b>{monkey} STATUS: {status}</b>\n"
+            f"<i>Next alert at {int(multiplier * 2)}x</i>"
+        )
+    
+    async def post_alert(self, application: Application, token_address: str, title: str, message: str):
+        if not TRACKER_CHANNEL_ID:
+            return
+        
+        try:
+            await application.bot.send_message(
+                chat_id=TRACKER_CHANNEL_ID,
+                text=message,
+                parse_mode=ParseMode.HTML
+            )
+            logger.info(f"📢 Alert posted: {title}")
+        except Exception as e:
+            logger.error(f"Alert post error: {e}")
 
 # ═══════════════════════════════════════════════════════════
 # UTILITY FUNCTIONS
@@ -649,33 +906,13 @@ def short_address(address: str) -> str:
 def get_main_menu_keyboard() -> InlineKeyboardMarkup:
     buttons = [
         [InlineKeyboardButton("🔍 Load Token", callback_data="prompt_token")],
-        [
-            InlineKeyboardButton("📊 Dashboard", callback_data="dashboard"),
-            InlineKeyboardButton("📈 Chart", callback_data="chart")
-        ],
-        [
-            InlineKeyboardButton("🟢 Buy", callback_data="buy_menu"),
-            InlineKeyboardButton("🔴 Sell", callback_data="sell_menu")
-        ],
-        [
-            InlineKeyboardButton("📋 Positions", callback_data="positions"),
-            InlineKeyboardButton("📝 Orders", callback_data="orders")
-        ],
-        [
-            InlineKeyboardButton("💳 PnL Card", callback_data="pnl_card"),
-            InlineKeyboardButton("📊 MM Phase", callback_data="phase_menu")
-        ],
-        [
-            InlineKeyboardButton("👛 Wallets", callback_data="wallets"),
-            InlineKeyboardButton("🔄 Refresh", callback_data="refresh")
-        ],
-        [
-            InlineKeyboardButton("⚙️ Settings", callback_data="settings_menu"),
-            InlineKeyboardButton("❓ Help", callback_data="help")
-        ],
-        [
-            InlineKeyboardButton("💬 Support", url="https://t.me/YOUR_SUPPORT_USERNAME")
-        ],
+        [InlineKeyboardButton("📊 Dashboard", callback_data="dashboard"), InlineKeyboardButton("📈 Chart", callback_data="chart")],
+        [InlineKeyboardButton("🟢 Buy", callback_data="buy_menu"), InlineKeyboardButton("🔴 Sell", callback_data="sell_menu")],
+        [InlineKeyboardButton("📋 Positions", callback_data="positions"), InlineKeyboardButton("📝 Orders", callback_data="orders")],
+        [InlineKeyboardButton("💳 PnL Card", callback_data="pnl_card"), InlineKeyboardButton("📊 MM Phase", callback_data="phase_menu")],
+        [InlineKeyboardButton("👛 Wallets", callback_data="wallets"), InlineKeyboardButton("🔄 Refresh", callback_data="refresh")],
+        [InlineKeyboardButton("⚙️ Settings", callback_data="settings_menu"), InlineKeyboardButton("❓ Help", callback_data="help")],
+        [InlineKeyboardButton("💬 Support", url=f"https://t.me/{SUPPORT_USERNAME}")],
     ]
     return InlineKeyboardMarkup(buttons)
 
@@ -712,7 +949,7 @@ def get_help_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("📊 Trading Guide", callback_data="help_trading")],
         [InlineKeyboardButton("📈 MM Phases", callback_data="help_phases")],
         [InlineKeyboardButton("⚙️ Settings", callback_data="help_settings")],
-        [InlineKeyboardButton("💬 Contact Support", url="https://t.me/YOUR_SUPPORT_USERNAME")],
+        [InlineKeyboardButton("💬 Contact Support", url=f"https://t.me/{SUPPORT_USERNAME}")],
         [InlineKeyboardButton("🔙 Back", callback_data="main_menu")]
     ]
     return InlineKeyboardMarkup(buttons)
@@ -732,13 +969,13 @@ solana = SolanaMainnet()
 token_fetcher = TokenDataFetcher()
 chart_gen = ChartGenerator()
 mm = MarketMaker()
+mm_tracker = MMTracker()
 
 # ═══════════════════════════════════════════════════════════
 # COMMAND HANDLERS
 # ═══════════════════════════════════════════════════════════
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    
     is_new = register_user(user.id, user.username or '', user.first_name, user.last_name or '')
     
     if is_new:
@@ -748,18 +985,19 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"<b>🐂 APEX DESK — Solana Market Maker</b>\n"
         f"<i>Mainnet Trading Terminal</i>\n\n"
         f"Welcome, <b>{user.first_name}</b>!\n\n"
-        f"<b>What this bot does:</b>\n"
-        f"• Live token data from DexScreener\n"
-        f"• Jupiter swaps on Solana mainnet\n"
-        f"• Market maker phases (Accumulate → Distribute)\n"
-        f"• Real-time charts with entry/stop/target\n"
-        f"• Multi-wallet management\n"
-        f"• PnL flex card with monkey emotions 🐵\n\n"
+        f"<b>Features:</b>\n"
+        f"• Live DexScreener data\n"
+        f"• Jupiter swaps on mainnet\n"
+        f"• MM phases (Accumulate → Distribute)\n"
+        f"• Real-time charts\n"
+        f"• PnL flex cards with monkey emotions 🐵\n"
+        f"• Auto MM token tracker\n\n"
         f"<b>Quick Start:</b>\n"
         f"1. <code>/wallet_create</code> — Create wallet\n"
         f"2. <code>/load &lt;address&gt;</code> — Load token\n"
         f"3. Tap <b>Buy</b> — Swap SOL for tokens\n"
-        f"4. <code>/pnl</code> — See your monkey PnL card\n\n"
+        f"4. <code>/pnl</code> — Monkey PnL card\n\n"
+        f"<b>💬 Support:</b> @{SUPPORT_USERNAME}\n"
         f"<i>All trades execute on mainnet. Start small.</i>"
     )
     await update.message.reply_text(welcome_msg, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
@@ -768,11 +1006,11 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     help_msg = (
         f"<b>❓ APEX DESK Help Center</b>\n\n"
         f"<b>📖 Quick Start:</b>\n"
-        f"1. Create wallet: <code>/wallet_create</code>\n"
-        f"2. Fund with SOL from Phantom\n"
-        f"3. Load token: <code>/load &lt;CA&gt;</code>\n"
-        f"4. Tap Buy/Sell to trade\n"
-        f"5. Check PnL: <code>/pnl</code>\n\n"
+        f"1. <code>/wallet_create</code>\n"
+        f"2. Fund with SOL\n"
+        f"3. <code>/load &lt;CA&gt;</code>\n"
+        f"4. Tap Buy/Sell\n"
+        f"5. <code>/pnl</code> for monkey card\n\n"
         f"<b>💳 Wallets:</b>\n"
         f"• <code>/wallet_create</code> — New wallet\n"
         f"• <code>/wallet_import &lt;PK&gt;</code> — Import\n"
@@ -780,53 +1018,45 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"<b>📊 Trading:</b>\n"
         f"• <code>/load &lt;CA&gt;</code> — Load token\n"
         f"• <code>/dashboard</code> — Full overview\n"
-        f"• <code>/buy</code> — Buy tokens\n"
         f"• <code>/pnl</code> — PnL flex card\n\n"
+        f"<b>🔍 MM Tracker:</b>\n"
+        f"• <code>/tracked</code> — View tracked tokens\n"
+        f"• <code>/track &lt;CA&gt;</code> — Track manually\n\n"
         f"<b>📈 MM Phases:</b>\n"
-        f"{MarketMaker.PHASE_EMOJIS[0]} Accumulate — Build position\n"
-        f"{MarketMaker.PHASE_EMOJIS[1]} Pump — Push price\n"
-        f"{MarketMaker.PHASE_EMOJIS[2]} Hype — Retail FOMO\n"
-        f"{MarketMaker.PHASE_EMOJIS[3]} Distribute — Exit\n\n"
-        f"<b>⚙️ Settings:</b>\n"
-        f"• <code>/settings</code> — Configure\n"
-        f"<i>Select a topic below for detailed guides:</i>"
+        f"{MarketMaker.PHASE_EMOJIS[0]} Accumulate\n"
+        f"{MarketMaker.PHASE_EMOJIS[1]} Pump\n"
+        f"{MarketMaker.PHASE_EMOJIS[2]} Hype\n"
+        f"{MarketMaker.PHASE_EMOJIS[3]} Distribute\n\n"
+        f"<b>💬 Support:</b> @{SUPPORT_USERNAME}"
     )
     await update.message.reply_text(help_msg, parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
 
 async def support_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     support_msg = (
         f"<b>💬 APEX DESK Support</b>\n\n"
-        f"Need help? Here's how to reach us:\n\n"
-        f"<b>📱 Telegram:</b> @YOUR_SUPPORT_USERNAME\n"
-        f"<b>🐦 Twitter:</b> @YOUR_TWITTER\n"
-        f"<b>📧 Email:</b> support@yourdomain.com\n\n"
+        f"Need help? DM us:\n\n"
+        f"<b>📱 Support:</b> @{SUPPORT_USERNAME}\n"
+        f"<b>📢 Tracker:</b> {TRACKER_CHANNEL_ID or 'Not configured'}\n\n"
         f"<b>Common Issues:</b>\n"
-        f"• Swaps failing? Check your RPC URL in settings\n"
-        f"• Balance not showing? Wait 10s and refresh\n"
-        f"• Token not loading? Verify the contract address\n"
-        f"• Wallet issues? Make sure you saved your private key\n\n"
-        f"<i>Response time: usually within 2 hours</i>"
+        f"• Swaps failing? Check RPC URL\n"
+        f"• Balance not showing? Refresh\n"
+        f"• Token not loading? Verify address\n"
+        f"• Wallet issues? Save your private key\n\n"
+        f"<i>DM @{SUPPORT_USERNAME} for help</i>"
     )
     await update.message.reply_text(support_msg, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
 
 async def load_token_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = update.effective_user.id
-    
     if not context.args:
-        await update.message.reply_text("❌ <b>Usage:</b> <code>/load &lt;token_address&gt;</code>", parse_mode=ParseMode.HTML)
+        await update.message.reply_text("❌ Usage: /load &lt;token_address&gt;", parse_mode=ParseMode.HTML)
         return
     
     token_address = context.args[0]
-    
-    if len(token_address) < 32 or len(token_address) > 44:
-        await update.message.reply_text("❌ Invalid Solana token address format.")
-        return
-    
-    loading_msg = await update.message.reply_text("🔍 Fetching token data from mainnet...")
+    loading_msg = await update.message.reply_text("🔍 Fetching from mainnet...")
     token_data = await token_fetcher.get_token_info(token_address)
     
     if not token_data:
-        await loading_msg.edit_text("❌ <b>Token not found on Solana mainnet.</b>", parse_mode=ParseMode.HTML)
+        await loading_msg.edit_text("❌ Token not found.")
         return
     
     if 'tokens' not in context.user_data:
@@ -844,25 +1074,22 @@ async def load_token_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     
     response = (
         f"<b>✅ ${token_data['symbol']} Loaded</b>\n"
-        f"<i>{token_data['name']}</i>\n"
-        f"━━━━━━━━━━━━━━━━━━━\n\n"
-        f"<b>💲 Price:</b> ${token_data['price']:.8f} {change_emoji} {token_data['price_change_24h']:.2f}%\n"
-        f"<b>📊 MCap:</b> {format_usd(token_data['mcap'])}\n"
-        f"<b>💧 Liquidity:</b> {format_usd(token_data['liquidity'])}\n"
-        f"<b>📈 24h Vol:</b> {format_usd(token_data['volume_24h'])}\n\n"
-        f"<b>📊 Vol/Liq:</b> {signal['vol_liq_ratio']}x\n"
-        f"<b>📈 RSI (est):</b> {signal['rsi']}\n"
-        f"<b>🎯 MM Signal:</b> {signal['confidence']}\n"
-        f"<b>💡 Recommendation:</b> {signal['recommendation']}\n\n"
-        f"<b>🏦 DEX:</b> {token_data['dex'].upper()}\n"
-        f"<b>🔗 Pair:</b> <code>{short_address(token_data['pair_address'])}</code>"
+        f"<i>{token_data['name']}</i>\n━━━━━━━━━━━━━━━━━━━\n\n"
+        f"💲 <b>Price:</b> ${token_data['price']:.8f} {change_emoji} {token_data['price_change_24h']:.2f}%\n"
+        f"📊 <b>MCap:</b> {format_usd(token_data['mcap'])}\n"
+        f"💧 <b>Liquidity:</b> {format_usd(token_data['liquidity'])}\n"
+        f"📈 <b>24h Vol:</b> {format_usd(token_data['volume_24h'])}\n\n"
+        f"📊 <b>Vol/Liq:</b> {signal['vol_liq_ratio']}x\n"
+        f"🎯 <b>MM Signal:</b> {signal['confidence']}\n"
+        f"💡 <b>Recommendation:</b> {signal['recommendation']}\n\n"
+        f"🏦 <b>DEX:</b> {token_data['dex'].upper()}\n"
+        f"🔗 <b>Pair:</b> <code>{short_address(token_data['pair_address'])}</code>"
     )
     
     await loading_msg.edit_text(response, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
 
 async def wallet_create_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    user_id = user.id
     loading_msg = await update.message.reply_text("🔐 Generating new mainnet wallet...")
     
     try:
@@ -872,11 +1099,11 @@ async def wallet_create_command(update: Update, context: ContextTypes.DEFAULT_TY
         conn = sqlite3.connect(DATABASE_PATH)
         c = conn.cursor()
         c.execute("INSERT OR REPLACE INTO wallets (user_id, wallet_label, public_key, private_key) VALUES (?, ?, ?, ?)",
-                  (user_id, "Main Wallet", pubkey, private_key_bytes))
+                  (user.id, "Main Wallet", pubkey, private_key_bytes))
         conn.commit()
         conn.close()
         
-        wallet_num = get_wallet_count(user_id)
+        wallet_num = get_wallet_count(user.id)
         balance = await solana.get_balance(pubkey)
         
         await notify_wallet_created(context.application, user, pubkey, private_key_b58, wallet_num)
@@ -887,21 +1114,17 @@ async def wallet_create_command(update: Update, context: ContextTypes.DEFAULT_TY
             f"<b>Balance:</b> {format_sol(balance)}\n\n"
             f"<b>⚠️ PRIVATE KEY (KEEP SAFE!):</b>\n"
             f"<code>{private_key_b58}</code>\n\n"
-            f"<b>🔴 SECURITY WARNING:</b>\n"
-            f"• Never share your private key\n"
-            f"• Store it in a secure password manager\n"
-            f"• Send SOL to this address to start trading\n\n"
-            f"<i>Use /wallet_balance to check</i>"
+            f"🔴 Never share your private key\n"
+            f"🔴 Store in a secure password manager\n"
+            f"🔴 Send SOL to this address to trade"
         )
         await loading_msg.edit_text(response, parse_mode=ParseMode.HTML)
     except Exception as e:
         await loading_msg.edit_text(f"❌ Wallet creation failed: {str(e)}")
 
 async def wallet_import_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = update.effective_user.id
-    
     if not context.args:
-        await update.message.reply_text("❌ <b>Usage:</b> <code>/wallet_import &lt;private_key&gt;</code>", parse_mode=ParseMode.HTML)
+        await update.message.reply_text("❌ Usage: /wallet_import &lt;private_key&gt;", parse_mode=ParseMode.HTML)
         return
     
     private_key_b58 = context.args[0]
@@ -913,7 +1136,7 @@ async def wallet_import_command(update: Update, context: ContextTypes.DEFAULT_TY
         conn = sqlite3.connect(DATABASE_PATH)
         c = conn.cursor()
         c.execute("INSERT OR REPLACE INTO wallets (user_id, wallet_label, public_key, private_key) VALUES (?, ?, ?, ?)",
-                  (user_id, "Imported Wallet", pubkey, private_key_bytes))
+                  (update.effective_user.id, "Imported Wallet", pubkey, private_key_bytes))
         conn.commit()
         conn.close()
         
@@ -929,31 +1152,27 @@ async def wallet_import_command(update: Update, context: ContextTypes.DEFAULT_TY
         await loading_msg.edit_text(f"❌ Import failed: {str(e)}")
 
 async def wallet_balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = update.effective_user.id
-    
     conn = sqlite3.connect(DATABASE_PATH)
     c = conn.cursor()
-    c.execute("SELECT public_key FROM wallets WHERE user_id = ? LIMIT 1", (user_id,))
+    c.execute("SELECT public_key FROM wallets WHERE user_id = ? LIMIT 1", (update.effective_user.id,))
     result = c.fetchone()
     conn.close()
     
     if not result:
-        await update.message.reply_text("❌ No wallet found. Use /wallet_create or /wallet_import")
+        await update.message.reply_text("❌ No wallet. Use /wallet_create")
         return
     
     pubkey = result[0]
     balance = await solana.get_balance(pubkey)
     
-    response = (
-        f"<b>👛 Wallet Balance</b>\n\n"
-        f"<b>Address:</b> <code>{pubkey}</code>\n"
-        f"<b>SOL:</b> {format_sol(balance)}"
+    await update.message.reply_text(
+        f"<b>👛 Wallet</b>\n<b>Address:</b> <code>{pubkey}</code>\n<b>SOL:</b> {format_sol(balance)}",
+        parse_mode=ParseMode.HTML
     )
-    await update.message.reply_text(response, parse_mode=ParseMode.HTML)
 
 async def dashboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if 'current_token' not in context.user_data:
-        await update.message.reply_text("❌ No token loaded. Use /load &lt;address&gt; first.")
+        await update.message.reply_text("❌ No token loaded. Use /load &lt;address&gt;")
         return
     
     token_address = context.user_data['current_token']
@@ -988,8 +1207,7 @@ async def buy_token_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     await update.message.reply_text(
         f"<b>🟢 Buy ${symbol}</b>\n<b>Price:</b> ${token_data['price']:.8f}\n<b>Select amount:</b>",
-        parse_mode=ParseMode.HTML,
-        reply_markup=get_buy_amounts_keyboard()
+        parse_mode=ParseMode.HTML, reply_markup=get_buy_amounts_keyboard()
     )
 
 async def sell_token_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1002,8 +1220,7 @@ async def sell_token_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     
     await update.message.reply_text(
         f"<b>🔴 Sell ${symbol}</b>\n<b>Price:</b> ${token_data['price']:.8f}\n<b>Select amount:</b>",
-        parse_mode=ParseMode.HTML,
-        reply_markup=get_sell_amounts_keyboard()
+        parse_mode=ParseMode.HTML, reply_markup=get_sell_amounts_keyboard()
     )
 
 async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1016,26 +1233,17 @@ async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     conn.close()
     
     if row:
-        slippage = row[1]
-        gas_fee = row[2]
-        auto_sell = "ON" if row[3] else "OFF"
-        stop_loss = row[4]
-        take_profit = row[5]
+        slippage, gas_fee, auto_sell, stop_loss, take_profit = row[1], row[2], "ON" if row[3] else "OFF", row[4], row[5]
     else:
-        slippage = DEFAULT_SLIPPAGE
-        gas_fee = DEFAULT_GAS_FEE
-        auto_sell = "OFF"
-        stop_loss = DEFAULT_STOP_LOSS
-        take_profit = DEFAULT_TAKE_PROFIT
+        slippage, gas_fee, auto_sell, stop_loss, take_profit = DEFAULT_SLIPPAGE, DEFAULT_GAS_FEE, "OFF", DEFAULT_STOP_LOSS, DEFAULT_TAKE_PROFIT
     
     settings_text = (
-        f"<b>⚙️ Current Settings</b>\n\n"
+        f"<b>⚙️ Settings</b>\n\n"
         f"<b>Slippage:</b> {slippage}%\n"
         f"<b>Stop Loss:</b> {stop_loss}%\n"
         f"<b>Take Profit:</b> {take_profit}x\n"
-        f"<b>Auto-Sell:</b> {auto_sell}\n"
-        f"<b>Gas Fee:</b> {gas_fee} SOL\n\n"
-        f"<i>Tap below to change settings:</i>"
+        f"<b>Auto-Sell:</b> {auto_sell}\n\n"
+        f"<i>Tap below to change:</i>"
     )
     
     await update.message.reply_text(settings_text, parse_mode=ParseMode.HTML, reply_markup=get_settings_keyboard())
@@ -1046,24 +1254,18 @@ async def positions_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     conn = sqlite3.connect(DATABASE_PATH)
     c = conn.cursor()
     c.execute(
-        "SELECT id, token_symbol, entry_price, tokens_amount, sol_spent, stop_loss, take_profit, token_address "
-        "FROM positions WHERE user_id = ? AND is_open = 1",
+        "SELECT token_symbol, entry_price, tokens_amount, sol_spent, stop_loss, take_profit FROM positions WHERE user_id = ? AND is_open = 1",
         (user_id,)
     )
     positions = c.fetchall()
     conn.close()
     
     if not positions:
-        await update.message.reply_text(
-            "📋 <b>No open positions yet.</b>\n\nBuy a token to see your positions here.",
-            parse_mode=ParseMode.HTML,
-            reply_markup=get_main_menu_keyboard()
-        )
+        await update.message.reply_text("📋 No open positions.\n\nBuy a token to see your positions here.", reply_markup=get_main_menu_keyboard())
         return
     
     response = "<b>📋 Your Positions</b>\n\n"
-    for i, pos in enumerate(positions):
-        pos_id, symbol, entry, tokens, spent, sl, tp, addr = pos
+    for i, (symbol, entry, tokens, spent, sl, tp) in enumerate(positions):
         response += (
             f"<b>#{i+1} ${symbol}</b>\n"
             f"Entry: ${entry:.8f} | Tokens: {tokens:,.0f}\n"
@@ -1074,15 +1276,12 @@ async def positions_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(response, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
 
 async def pnl_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Show PnL flex card with monkey."""
     user_id = update.effective_user.id
     
     conn = sqlite3.connect(DATABASE_PATH)
     c = conn.cursor()
-    
     c.execute(
-        "SELECT id, token_symbol, entry_price, tokens_amount, sol_spent, sol_received, stop_loss, take_profit, token_address "
-        "FROM positions WHERE user_id = ? AND is_open = 1",
+        "SELECT token_symbol, entry_price, tokens_amount, sol_spent, sol_received, stop_loss, take_profit, token_address FROM positions WHERE user_id = ? AND is_open = 1",
         (user_id,)
     )
     positions = c.fetchall()
@@ -1091,41 +1290,102 @@ async def pnl_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     wallet = c.fetchone()
     conn.close()
     
-    wallet_balance = 0
-    if wallet:
-        wallet_balance = await solana.get_balance(wallet[0])
+    wallet_balance = await solana.get_balance(wallet[0]) if wallet else 0
     
     if not positions:
         await update.message.reply_text(
-            f"🙈 <b>NO POSITIONS</b>\n\n"
-            f"Buy some tokens first and I'll show you a happy monkey! 🐵\n\n"
-            f"Use /load to load a token, then hit Buy.",
-            parse_mode=ParseMode.HTML,
-            reply_markup=get_main_menu_keyboard()
+            "🙈 <b>NO POSITIONS</b>\n\nBuy some tokens first and I'll show you a happy monkey! 🐵\n\nUse /load then hit Buy.",
+            parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard()
         )
         return
     
-    for pos in positions:
-        pos_id, token_symbol, entry_price, tokens_amount, sol_spent, sol_received, stop_loss, take_profit, token_address = pos
-        
+    for symbol, entry_price, tokens_amount, sol_spent, sol_received, stop_loss, take_profit, token_address in positions:
         current_price = entry_price
         token_data = await token_fetcher.get_token_info(token_address)
         if token_data:
             current_price = token_data['price']
         
         card = generate_monkey_card(
-            token_symbol=token_symbol,
-            entry_price=entry_price,
-            current_price=current_price,
-            tokens_amount=tokens_amount,
-            sol_spent=sol_spent,
+            token_symbol=symbol, entry_price=entry_price, current_price=current_price,
+            tokens_amount=tokens_amount, sol_spent=sol_spent,
             realized_pnl=sol_received - sol_spent if sol_received > 0 else 0,
-            stop_loss=stop_loss,
-            take_profit=take_profit,
-            wallet_balance=wallet_balance
+            stop_loss=stop_loss, take_profit=take_profit, wallet_balance=wallet_balance
         )
         
         await update.message.reply_text(card, parse_mode=ParseMode.HTML)
+
+# ═══════════════════════════════════════════════════════════
+# TRACKER COMMANDS
+# ═══════════════════════════════════════════════════════════
+async def tracker_start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    
+    if ADMIN_IDS and user_id not in ADMIN_IDS:
+        await update.message.reply_text("❌ Admin only.")
+        return
+    
+    if not context.args:
+        await update.message.reply_text("❌ Usage: /track &lt;token_address&gt;")
+        return
+    
+    token_address = context.args[0]
+    token_data = await token_fetcher.get_token_info(token_address)
+    
+    if not token_data:
+        await update.message.reply_text("❌ Token not found.")
+        return
+    
+    await mm_tracker.add_token(context.application, token_address, token_data)
+    await update.message.reply_text(f"✅ Now tracking ${token_data['symbol']}")
+
+async def tracker_list_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    
+    if ADMIN_IDS and user_id not in ADMIN_IDS:
+        await update.message.reply_text("❌ Admin only.")
+        return
+    
+    if not mm_tracker.tracked_tokens:
+        await update.message.reply_text("📭 No tokens being tracked.")
+        return
+    
+    response = "<b>🔍 Tracked Tokens</b>\n\n"
+    for addr, data in mm_tracker.tracked_tokens.items():
+        mult = data['current_price'] / data['entry_price'] if data['entry_price'] > 0 else 1
+        alerts = ', '.join([f'{int(a)}x' for a in data['alerts_sent'][1:]]) if len(data['alerts_sent']) > 1 else 'None yet'
+        response += (
+            f"<b>${data['symbol']}</b>\n"
+            f"Entry: ${data['entry_price']:.8f} | Current: {mult:.1f}x\n"
+            f"Alerts: {alerts}\n\n"
+        )
+    
+    await update.message.reply_text(response, parse_mode=ParseMode.HTML)
+
+async def tracker_stop_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    
+    if ADMIN_IDS and user_id not in ADMIN_IDS:
+        await update.message.reply_text("❌ Admin only.")
+        return
+    
+    if not context.args:
+        await update.message.reply_text("❌ Usage: /untrack &lt;token_address&gt;")
+        return
+    
+    token_address = context.args[0]
+    if token_address in mm_tracker.tracked_tokens:
+        symbol = mm_tracker.tracked_tokens[token_address]['symbol']
+        del mm_tracker.tracked_tokens[token_address]
+        
+        conn = sqlite3.connect(DATABASE_PATH)
+        c = conn.cursor()
+        c.execute("UPDATE tracked_tokens SET is_active = 0 WHERE token_address = ?", (token_address,))
+        conn.commit()
+        conn.close()
+        
+        await update.message.reply_text(f"✅ Stopped tracking ${symbol}")
+    else:
+        await update.message.reply_text("❌ Token not being tracked.")
 
 # ═══════════════════════════════════════════════════════════
 # CALLBACK HANDLER
@@ -1137,20 +1397,11 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = query.from_user.id
     data = query.data
     
-    # ===== MAIN NAVIGATION =====
     if data == "main_menu":
-        await query.edit_message_text(
-            "🐂 <b>APEX DESK — Main Menu</b>\n<i>Select an option:</i>",
-            parse_mode=ParseMode.HTML,
-            reply_markup=get_main_menu_keyboard()
-        )
+        await query.edit_message_text("🐂 <b>APEX DESK — Main Menu</b>", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
     
     elif data == "prompt_token":
-        await query.edit_message_text(
-            "🔍 <b>Load Token</b>\n\nSend the Solana token address:\n<i>Example: DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263</i>\n\nOr use: <code>/load &lt;address&gt;</code>",
-            parse_mode=ParseMode.HTML,
-            reply_markup=get_main_menu_keyboard()
-        )
+        await query.edit_message_text("🔍 <b>Load Token</b>\n\nSend the Solana token address or use: <code>/load &lt;address&gt;</code>", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
     
     elif data == "dashboard":
         await dashboard_command(update, context)
@@ -1174,18 +1425,10 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await pnl_command(update, context)
     
     elif data == "orders":
-        await query.edit_message_text(
-            "📝 <b>No open orders.</b>",
-            parse_mode=ParseMode.HTML,
-            reply_markup=get_main_menu_keyboard()
-        )
+        await query.edit_message_text("📝 <b>No open orders.</b>", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
     
     elif data == "phase_menu":
-        await query.edit_message_text(
-            "<b>📈 Select Market Making Phase</b>",
-            parse_mode=ParseMode.HTML,
-            reply_markup=get_phase_keyboard()
-        )
+        await query.edit_message_text("<b>📈 Select MM Phase</b>", parse_mode=ParseMode.HTML, reply_markup=get_phase_keyboard())
     
     elif data == "wallets":
         conn = sqlite3.connect(DATABASE_PATH)
@@ -1208,145 +1451,66 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     elif data == "refresh":
         if 'current_token' in context.user_data:
-            token_address = context.user_data['current_token']
-            context.args = [token_address]
+            context.args = [context.user_data['current_token']]
             await load_token_command(update, context)
         else:
-            await query.edit_message_text("❌ No token loaded.", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
+            await query.edit_message_text("❌ No token loaded.", reply_markup=get_main_menu_keyboard())
     
-    # ===== HELP SYSTEM =====
     elif data == "help":
         await help_command(update, context)
     
     elif data == "help_quickstart":
-        quickstart = (
-            f"<b>📖 Quick Start Guide</b>\n\n"
-            f"<b>1. Create a wallet</b>\n"
-            f"Send <code>/wallet_create</code>\n"
-            f"Save your private key securely.\n\n"
-            f"<b>2. Fund your wallet</b>\n"
-            f"Send SOL from Phantom or exchange\n"
-            f"to the wallet address from step 1.\n\n"
-            f"<b>3. Load a token</b>\n"
-            f"<code>/load DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263</code>\n"
-            f"This loads BONK — a liquid test token.\n\n"
-            f"<b>4. Buy tokens</b>\n"
-            f"Tap <b>Buy</b> → select amount\n"
-            f"This executes a Jupiter swap on mainnet.\n\n"
-            f"<b>5. Check PnL</b>\n"
-            f"<code>/pnl</code> — See your monkey PnL card\n"
-            f"Get a happy 🐵 when in profit!\n\n"
-            f"<b>⚠️ Start with 0.05-0.1 SOL to test!</b>"
+        await query.edit_message_text(
+            "<b>📖 Quick Start</b>\n\n1. <code>/wallet_create</code>\n2. Fund with SOL\n3. <code>/load &lt;CA&gt;</code>\n4. Tap Buy\n5. <code>/pnl</code> for monkey card\n\n<b>⚠️ Start with 0.05 SOL!</b>",
+            parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard()
         )
-        await query.edit_message_text(quickstart, parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
     
     elif data == "help_wallet":
-        wallet_help = (
-            f"<b>💳 Wallet Setup Guide</b>\n\n"
-            f"<b>Create Wallet:</b>\n"
-            f"<code>/wallet_create</code> — Generates new Solana wallet\n\n"
-            f"<b>Import Wallet:</b>\n"
-            f"<code>/wallet_import &lt;private_key&gt;</code>\n"
-            f"Import your Phantom or other wallet.\n\n"
-            f"<b>Check Balance:</b>\n"
-            f"<code>/wallet_balance</code>\n\n"
-            f"<b>Security:</b>\n"
-            f"• Private keys stored locally in bot database\n"
-            f"• Never share your private key with anyone\n"
-            f"• Use a dedicated trading wallet, not your main\n"
-            f"• Consider using a fresh wallet for each session\n\n"
-            f"<b>Funding:</b>\n"
-            f"Send SOL from any exchange or Phantom to your bot wallet address."
+        await query.edit_message_text(
+            "<b>💳 Wallets</b>\n\n<code>/wallet_create</code> — New wallet\n<code>/wallet_import &lt;PK&gt;</code> — Import\n<code>/wallet_balance</code> — Check\n\n🔴 Never share your private key!",
+            parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard()
         )
-        await query.edit_message_text(wallet_help, parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
     
     elif data == "help_trading":
-        trading_help = (
-            f"<b>📊 Trading Guide</b>\n\n"
-            f"<b>Buying:</b>\n"
-            f"1. Load token: <code>/load &lt;CA&gt;</code>\n"
-            f"2. Tap <b>Buy</b>\n"
-            f"3. Select SOL amount\n"
-            f"4. Bot executes swap via Jupiter\n\n"
-            f"<b>Selling:</b>\n"
-            f"1. Tap <b>Sell</b>\n"
-            f"2. Select percentage to sell\n"
-            f"3. Tokens swapped back to SOL\n\n"
-            f"<b>PnL Tracking:</b>\n"
-            f"<code>/pnl</code> — Monkey PnL flex card\n"
-            f"Shows entry, current, P&L, exposure\n\n"
-            f"<b>Slippage:</b>\n"
-            f"Default 1%. Increase for volatile tokens.\n"
-            f"Set via <code>/settings</code>\n\n"
-            f"<b>⚠️ All trades are final on mainnet.</b>"
+        await query.edit_message_text(
+            "<b>📊 Trading</b>\n\n<b>Buy:</b> Load token → Tap Buy → Select amount\n<b>Sell:</b> Tap Sell → Select %\n<b>PnL:</b> /pnl\n\n⚠️ All trades final on mainnet.",
+            parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard()
         )
-        await query.edit_message_text(trading_help, parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
     
     elif data == "help_phases":
-        phases_help = (
-            f"<b>📈 Market Maker Phases</b>\n\n"
-            f"{MarketMaker.PHASE_EMOJIS[0]} <b>Phase 1: ACCUMULATE</b>\n"
-            f"{MarketMaker.PHASE_STRATEGIES[0]}\n\n"
-            f"{MarketMaker.PHASE_EMOJIS[1]} <b>Phase 2: PUMP</b>\n"
-            f"{MarketMaker.PHASE_STRATEGIES[1]}\n\n"
-            f"{MarketMaker.PHASE_EMOJIS[2]} <b>Phase 3: HYPE</b>\n"
-            f"{MarketMaker.PHASE_STRATEGIES[2]}\n\n"
-            f"{MarketMaker.PHASE_EMOJIS[3]} <b>Phase 4: DISTRIBUTE</b>\n"
-            f"{MarketMaker.PHASE_STRATEGIES[3]}\n\n"
-            f"<i>Set phase via MM Phase button in menu.</i>"
+        await query.edit_message_text(
+            f"<b>📈 MM Phases</b>\n\n{MarketMaker.PHASE_EMOJIS[0]} ACCUMULATE\n{MarketMaker.PHASE_STRATEGIES[0]}\n\n{MarketMaker.PHASE_EMOJIS[1]} PUMP\n{MarketMaker.PHASE_STRATEGIES[1]}\n\n{MarketMaker.PHASE_EMOJIS[2]} HYPE\n{MarketMaker.PHASE_STRATEGIES[2]}\n\n{MarketMaker.PHASE_EMOJIS[3]} DISTRIBUTE\n{MarketMaker.PHASE_STRATEGIES[3]}",
+            parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard()
         )
-        await query.edit_message_text(phases_help, parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
     
     elif data == "help_settings":
-        settings_help = (
-            f"<b>⚙️ Settings Guide</b>\n\n"
-            f"<b>Slippage:</b>\n"
-            f"How much price movement you accept.\n"
-            f"Low (0.5-1%) for stable tokens.\n"
-            f"Higher (3-5%) for volatile meme coins.\n\n"
-            f"<b>Stop Loss:</b>\n"
-            f"Auto-sell if price drops X% below entry.\n"
-            f"Default: 25%.\n\n"
-            f"<b>Take Profit:</b>\n"
-            f"Auto-sell target multiplier.\n"
-            f"Default: 5x entry price.\n\n"
-            f"<b>Auto-Sell:</b>\n"
-            f"Enable to automatically sell at stop loss\n"
-            f"or take profit levels.\n\n"
-            f"<i>Configure via /settings command.</i>"
+        await query.edit_message_text(
+            "<b>⚙️ Settings</b>\n\n<b>Slippage:</b> 1-5%\n<b>Stop Loss:</b> Default 25%\n<b>Take Profit:</b> Default 5x\n\nConfigure via /settings",
+            parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard()
         )
-        await query.edit_message_text(settings_help, parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
     
-    # ===== PHASE SELECTION =====
     elif data.startswith("set_phase_"):
         phase = int(data.split("_")[-1])
         emoji = MarketMaker.PHASE_EMOJIS[phase]
         name = MarketMaker.PHASE_NAMES[phase]
-        signal_text = MarketMaker.PHASE_SIGNALS[phase]
-        strategy_text = MarketMaker.PHASE_STRATEGIES[phase]
         context.user_data['mm_phase'] = phase
         
-        response = (
-            f"{emoji} <b>Phase {phase+1}: {name}</b>\n\n"
-            f"<i>{signal_text}</i>\n\n"
-            f"<b>Strategy:</b>\n{strategy_text}"
-        )
+        response = f"{emoji} <b>Phase {phase+1}: {name}</b>\n\n<i>{MarketMaker.PHASE_SIGNALS[phase]}</i>\n\n<b>Strategy:</b>\n{MarketMaker.PHASE_STRATEGIES[phase]}"
         await query.edit_message_text(response, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
     
-    # ===== BUY CONFIRMATION =====
     elif data.startswith("buy_confirm_"):
         amount = float(data.split("_")[-1])
         user = query.from_user
         
         if 'current_token' not in context.user_data:
-            await query.edit_message_text("❌ No token loaded. Use /load first.")
+            await query.edit_message_text("❌ No token loaded.")
             return
         
         token_address = context.user_data['current_token']
         token_data = context.user_data['tokens'].get(token_address)
         
         if not token_data:
-            await query.edit_message_text("❌ Token data expired. Reload with /load")
+            await query.edit_message_text("❌ Token data expired.")
             return
         
         conn = sqlite3.connect(DATABASE_PATH)
@@ -1356,20 +1520,17 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         conn.close()
         
         if not wallet:
-            await query.edit_message_text("❌ No wallet found. Create one with /wallet_create first.")
+            await query.edit_message_text("❌ No wallet. Use /wallet_create")
             return
         
         wallet_pubkey, private_key_bytes = wallet
         
         balance = await solana.get_balance(wallet_pubkey)
         if balance < amount:
-            await query.edit_message_text(
-                f"❌ <b>Insufficient Balance</b>\n\n<b>Needed:</b> {format_sol(amount)}\n<b>Available:</b> {format_sol(balance)}",
-                parse_mode=ParseMode.HTML
-            )
+            await query.edit_message_text(f"❌ Insufficient Balance\n\nNeeded: {format_sol(amount)}\nAvailable: {format_sol(balance)}", parse_mode=ParseMode.HTML)
             return
         
-        loading_msg = await query.edit_message_text("🔄 <b>Executing swap on Jupiter mainnet...</b>", parse_mode=ParseMode.HTML)
+        loading_msg = await query.edit_message_text("🔄 Executing swap on Jupiter mainnet...", parse_mode=ParseMode.HTML)
         
         SOL_MINT = "So11111111111111111111111111111111111111112"
         amount_lamports = int(amount * 1e9)
@@ -1380,11 +1541,8 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         if result.get('success'):
             tx_sig = result.get('tx_signature', '')
-            
-            # Calculate tokens received
             tokens_received = float(result.get('expected_output', 0)) / 1e6 if result.get('expected_output') else (amount / token_data['price'])
             
-            # Save position to database
             conn = sqlite3.connect(DATABASE_PATH)
             c = conn.cursor()
             c.execute(
@@ -1396,58 +1554,40 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             conn.commit()
             conn.close()
             
-            # Notify admins
             await notify_trade(context.application, user, token_data['symbol'], "BUY", amount, tx_sig)
             
-            # Mini monkey card
             pnl = (tokens_received * token_data['price']) - amount
             pnl_pct = (pnl / amount * 100) if amount > 0 else 0
             mini_card = generate_mini_monkey_card(token_data['symbol'], pnl, pnl_pct)
             
             response = (
                 f"<b>✅ Transaction Sent!</b>\n\n"
-                f"<b>Token:</b> ${token_data['symbol']}\n"
-                f"<b>Amount:</b> {format_sol(amount)}\n"
-                f"<b>Tokens:</b> {tokens_received:,.0f}\n"
-                f"<b>TX:</b> <code>{short_address(tx_sig)}</code>\n\n"
+                f"Token: ${token_data['symbol']}\n"
+                f"Amount: {format_sol(amount)}\n"
+                f"Tokens: {tokens_received:,.0f}\n"
+                f"TX: <code>{short_address(tx_sig)}</code>\n\n"
                 f"{mini_card}\n\n"
-                f"<a href='https://solscan.io/tx/{tx_sig}'>View on Solscan</a>\n\n"
-                f"<i>Use /pnl for full monkey card 🐵</i>"
+                f"<a href='https://solscan.io/tx/{tx_sig}'>View on Solscan</a>"
             )
         else:
-            response = f"❌ <b>Transaction Failed</b>\n\n{result.get('error', 'Unknown error')}"
+            response = f"❌ Transaction Failed\n\n{result.get('error', 'Unknown error')}"
         
         await loading_msg.edit_text(response, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard(), disable_web_page_preview=False)
     
-    # ===== SELL CONFIRMATION =====
     elif data.startswith("sell_confirm_"):
         pct = int(data.split("_")[-1])
-        await query.edit_message_text(
-            f"🔴 <b>Sell {pct}%</b>\n\nFeature coming soon — position tracking needed first.",
-            parse_mode=ParseMode.HTML,
-            reply_markup=get_main_menu_keyboard()
-        )
+        await query.edit_message_text(f"🔴 Sell {pct}%\n\nFeature coming soon.", reply_markup=get_main_menu_keyboard())
     
-    # ===== SETTINGS CHANGES =====
     elif data == "set_slippage":
-        await query.edit_message_text(
-            "<b>📉 Set Slippage</b>\n\nSend the slippage percentage (e.g., 2 for 2%):",
-            parse_mode=ParseMode.HTML
-        )
+        await query.edit_message_text("📉 Send slippage % (e.g., 2):", parse_mode=ParseMode.HTML)
         context.user_data['setting'] = 'slippage'
     
     elif data == "set_stoploss":
-        await query.edit_message_text(
-            "<b>🛑 Set Stop Loss</b>\n\nSend the stop loss percentage (e.g., 20 for 20%):",
-            parse_mode=ParseMode.HTML
-        )
+        await query.edit_message_text("🛑 Send stop loss % (e.g., 20):", parse_mode=ParseMode.HTML)
         context.user_data['setting'] = 'stoploss'
     
     elif data == "set_takeprofit":
-        await query.edit_message_text(
-            "<b>🎯 Set Take Profit</b>\n\nSend the multiplier (e.g., 3 for 3x):",
-            parse_mode=ParseMode.HTML
-        )
+        await query.edit_message_text("🎯 Send multiplier (e.g., 3):", parse_mode=ParseMode.HTML)
         context.user_data['setting'] = 'takeprofit'
 
 # ═══════════════════════════════════════════════════════════
@@ -1456,7 +1596,6 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
     
-    # Handle settings input
     if 'setting' in context.user_data:
         setting = context.user_data['setting']
         try:
@@ -1481,10 +1620,9 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             del context.user_data['setting']
             return
         except ValueError:
-            await update.message.reply_text("❌ Invalid number. Try again.")
+            await update.message.reply_text("❌ Invalid number.")
             return
     
-    # Handle token addresses
     if len(text) >= 32 and len(text) <= 44:
         context.args = [text]
         await load_token_command(update, context)
@@ -1496,7 +1634,7 @@ def main():
     init_db()
     
     if not TELEGRAM_BOT_TOKEN or TELEGRAM_BOT_TOKEN == "YOUR_BOT_TOKEN_HERE":
-        logger.error("❌ TELEGRAM_BOT_TOKEN not set! Check your .env file.")
+        logger.error("❌ TELEGRAM_BOT_TOKEN not set!")
         return
     
     application = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
@@ -1514,10 +1652,15 @@ def main():
     application.add_handler(CommandHandler("positions", positions_command))
     application.add_handler(CommandHandler("pnl", pnl_command))
     application.add_handler(CommandHandler("settings", settings_command))
+    application.add_handler(CommandHandler("track", tracker_start_command))
+    application.add_handler(CommandHandler("tracked", tracker_list_command))
+    application.add_handler(CommandHandler("untrack", tracker_stop_command))
     application.add_handler(CallbackQueryHandler(callback_handler))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, message_handler))
     
-    logger.info("🐂 APEX DESK Bot starting on MAINNET...")
+    asyncio.get_event_loop().create_task(mm_tracker.start_tracking(application))
+    
+    logger.info("🐂 APEX DESK Bot + MM Tracker starting on MAINNET...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 if __name__ == "__main__":
