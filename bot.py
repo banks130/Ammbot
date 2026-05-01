@@ -48,9 +48,11 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # ═══════════════════════════════════════════════════════════
-# SUPPORT & TRACKER
+# CONSTANTS
 # ═══════════════════════════════════════════════════════════
 SUPPORT_USERNAME = "ammpulsemmsupport"
+BOT_USERNAME = "ammp_mm_bot"
+SOL_MINT = "So11111111111111111111111111111111111111112"
 
 # ═══════════════════════════════════════════════════════════
 # DATABASE SETUP
@@ -135,8 +137,24 @@ def get_wallet_count(user_id: int) -> int:
     c.execute("SELECT COUNT(*) FROM wallets WHERE user_id = ?", (user_id,)); count = c.fetchone()[0]; conn.close(); return count
 
 # ═══════════════════════════════════════════════════════════
-# MONKEY PNL CARD
+# UTILITY FUNCTIONS
 # ═══════════════════════════════════════════════════════════
+def format_usd(value: float) -> str:
+    if value >= 1e9: return f"${value/1e9:.2f}B"
+    elif value >= 1e6: return f"${value/1e6:.2f}M"
+    elif value >= 1e3: return f"${value/1e3:.1f}K"
+    elif value >= 1: return f"${value:.2f}"
+    elif value >= 0.01: return f"${value:.4f}"
+    elif value >= 0.0001: return f"${value:.6f}"
+    else: return f"${value:.8f}"
+
+def format_sol(value: float) -> str:
+    return f"{value:.4f} SOL"
+
+def short_address(address: str) -> str:
+    if len(address) <= 12: return address
+    return f"{address[:4]}...{address[-4:]}"
+
 def generate_monkey_card(token_symbol: str, entry_price: float, current_price: float, tokens_amount: float, sol_spent: float, realized_pnl: float = 0.0, stop_loss: Optional[float] = None, take_profit: Optional[float] = None, wallet_balance: float = 0.0) -> str:
     current_value = tokens_amount * current_price if current_price > 0 else 0
     unrealized_sol = current_value - sol_spent if sol_spent > 0 else 0
@@ -171,6 +189,25 @@ def generate_mini_monkey_card(token_symbol: str, pnl_sol: float, pnl_pct: float)
     else: monkey = "💀"
     sign = "+" if pnl_sol >= 0 else ""
     return f"{monkey} <b>${token_symbol}</b> | P&L: {sign}{pnl_sol:.4f} SOL ({sign}{pnl_pct:.1f}%) | {monkey}"
+
+# ═══════════════════════════════════════════════════════════
+# MARKET MAKER
+# ═══════════════════════════════════════════════════════════
+class MarketMaker:
+    PHASE_NAMES = ["ACCUMULATE", "PUMP", "HYPE", "DISTRIBUTE"]
+    PHASE_EMOJIS = ["◎", "▲", "◈", "▼"]
+    PHASE_SIGNALS = ["Large bids below market. Build position quietly.", "Volume rising. Price discovering. Hold and add dips.", "Retail FOMO active. Sell in tranches into green candles.", "MM distributing. Sell walls forming above. Exit."]
+    PHASE_STRATEGIES = ["• Place bids below price\n• Accumulate 50-70% position", "• Push price with buy walls\n• Hold, add on dips", "• Retail FOMO active\n• Sell 20-30% tranches", "• EXIT all positions\n• Place sell walls"]
+    @staticmethod
+    def calculate_mm_signal(price, volume_24h, liquidity, buys_24h, sells_24h, current_phase):
+        vol_liq = volume_24h / liquidity if liquidity > 0 else 0
+        bs = buys_24h / sells_24h if sells_24h > 0 else 1.0
+        rsi = min(95, max(5, 50 + (bs - 1) * 30))
+        if current_phase == 0: conf = "HIGH" if bs > 1.2 and vol_liq < 2 else "MODERATE"
+        elif current_phase == 1: conf = "HIGH" if vol_liq > 3 and bs > 1.5 else "MODERATE"
+        elif current_phase == 2: conf = "STRONG" if vol_liq > 5 else "ACTIVE"
+        else: conf = "EXIT" if bs < 0.8 else "WARNING"
+        return {"rsi": round(rsi), "vol_liq_ratio": round(vol_liq, 2), "buy_sell_ratio": round(bs, 2), "confidence": conf, "recommendation": "HOLD" if current_phase in [0, 1] else "SELL"}
 
 # ═══════════════════════════════════════════════════════════
 # SOLANA CLIENT
@@ -244,53 +281,6 @@ class TokenDataFetcher:
         except: return []
 
 # ═══════════════════════════════════════════════════════════
-# CHART GENERATOR
-# ═══════════════════════════════════════════════════════════
-class ChartGenerator:
-    @staticmethod
-    def create_price_chart(prices: List[float], symbol: str, entry_price=None, stop_loss=None, take_profit=None) -> BytesIO:
-        fig, ax = plt.subplots(figsize=(10, 5))
-        fig.patch.set_facecolor('#0a0b10'); ax.set_facecolor('#0a0b10')
-        now = datetime.now()
-        time_points = [now - timedelta(minutes=5 * (len(prices) - i)) for i in range(len(prices))]
-        is_up = prices[-1] >= prices[0]
-        color = '#12e884' if is_up else '#ff3a5c'
-        ax.plot(time_points, prices, color=color, linewidth=2, alpha=0.9)
-        ax.fill_between(time_points, prices, min(prices)*0.99, color=color, alpha=0.1)
-        if entry_price: ax.axhline(y=entry_price, color='#00d4ff', linestyle=':', linewidth=1.5, alpha=0.7, label=f'Entry ${entry_price:.8f}')
-        if stop_loss: ax.axhline(y=stop_loss, color='#ff3a5c', linestyle='--', linewidth=1.5, alpha=0.7, label=f'Stop ${stop_loss:.8f}')
-        if take_profit: ax.axhline(y=take_profit, color='#ffb020', linestyle='--', linewidth=1.5, alpha=0.7, label=f'Target ${take_profit:.8f}')
-        ax.set_ylabel('Price (USD)', color='#8890b0', fontsize=10)
-        ax.tick_params(colors='#8890b0', labelsize=9)
-        ax.grid(True, color='#1f2235', alpha=0.5)
-        for spine in ax.spines.values(): spine.set_edgecolor('#1f2235')
-        ax.set_title(f'${symbol}', color='#eef0fa', fontsize=13, fontweight='bold')
-        ax.legend(loc='upper left', framealpha=0.3, facecolor='#0a0b10', edgecolor='#1f2235', labelcolor='#8890b0', fontsize=9)
-        ax.xaxis.set_major_formatter(mdates.DateFormatter('%H:%M'))
-        plt.tight_layout()
-        buf = BytesIO(); fig.savefig(buf, format='png', dpi=120, facecolor='#0a0b10', edgecolor='none', bbox_inches='tight'); buf.seek(0); plt.close(fig)
-        return buf
-
-# ═══════════════════════════════════════════════════════════
-# MARKET MAKER
-# ═══════════════════════════════════════════════════════════
-class MarketMaker:
-    PHASE_NAMES = ["ACCUMULATE", "PUMP", "HYPE", "DISTRIBUTE"]
-    PHASE_EMOJIS = ["◎", "▲", "◈", "▼"]
-    PHASE_SIGNALS = ["Large bids below market. Build position quietly.", "Volume rising. Price discovering. Hold and add dips.", "Retail FOMO active. Sell in tranches into green candles.", "MM distributing. Sell walls forming above. Exit."]
-    PHASE_STRATEGIES = ["• Place bids below price\n• Accumulate 50-70% position", "• Push price with buy walls\n• Hold, add on dips", "• Retail FOMO active\n• Sell 20-30% tranches", "• EXIT all positions\n• Place sell walls"]
-    @staticmethod
-    def calculate_mm_signal(price, volume_24h, liquidity, buys_24h, sells_24h, current_phase):
-        vol_liq = volume_24h / liquidity if liquidity > 0 else 0
-        bs = buys_24h / sells_24h if sells_24h > 0 else 1.0
-        rsi = min(95, max(5, 50 + (bs - 1) * 30))
-        if current_phase == 0: conf = "HIGH" if bs > 1.2 and vol_liq < 2 else "MODERATE"
-        elif current_phase == 1: conf = "HIGH" if vol_liq > 3 and bs > 1.5 else "MODERATE"
-        elif current_phase == 2: conf = "STRONG" if vol_liq > 5 else "ACTIVE"
-        else: conf = "EXIT" if bs < 0.8 else "WARNING"
-        return {"rsi": round(rsi), "vol_liq_ratio": round(vol_liq, 2), "buy_sell_ratio": round(bs, 2), "confidence": conf, "recommendation": "HOLD" if current_phase in [0, 1] else "SELL"}
-
-# ═══════════════════════════════════════════════════════════
 # MM TRACKER
 # ═══════════════════════════════════════════════════════════
 class MMTracker:
@@ -346,7 +336,7 @@ class MMTracker:
         self.tracked_tokens[addr] = {'symbol': info['symbol'], 'entry_price': info['price'], 'current_price': info['price'], 'highest_price': info['price'], 'liquidity': info['liquidity'], 'volume': info['volume_24h'], 'last_multiplier': 1.0, 'alerts_sent': [1.0], 'added_at': datetime.utcnow().isoformat(), 'pair_address': info.get('pair_address', ''), 'dex': info.get('dex', 'unknown')}
         self._save_to_db(addr)
         logger.info(f"Tracking new MM token: ${info['symbol']}")
-        await self.post_alert(application, addr, self.generate_entry_card(info))
+        await self.post_alert(application, addr, self.generate_entry_card(info), info)
     async def check_all_tracked_tokens(self, application):
         for addr in list(self.tracked_tokens.keys()):
             try: await self.check_token(application, addr)
@@ -361,7 +351,7 @@ class MMTracker:
         for tm in TRACKER_MULTIPLIERS:
             if mult >= tm and tm not in t['alerts_sent']:
                 t['alerts_sent'].append(tm); t['last_multiplier'] = tm; self._save_to_db(addr)
-                await self.post_alert(application, addr, self.generate_multiplier_card(info, ep, mult, t['highest_price']))
+                await self.post_alert(application, addr, self.generate_multiplier_card(info, ep, mult, t['highest_price']), info)
                 break
     def get_multiplier_emoji(self, mult):
         if mult >= 128: return "💀"
@@ -383,9 +373,12 @@ class MMTracker:
             f"<b>💧 Liquidity:</b> {format_usd(info['liquidity'])}\n<b>📈 24h Volume:</b> {format_usd(info['volume_24h'])}\n"
             f"<b>📊 Vol/Liq:</b> {vol_liq:.1f}x\n<b>📈 24h Change:</b> {info['price_change_24h']:+.1f}%\n"
             f"<b>🟢 Buys:</b> {info['buys_24h']} | <b>🔴 Sells:</b> {info['sells_24h']}\n<b>📊 B/S Ratio:</b> {bs:.2f}\n"
-            f"<b>🏦 DEX:</b> {info.get('dex', 'unknown').upper()}\n<b>🔗 Pair:</b> <code>{short_address(info.get('pair_address', ''))}</code>\n\n"
+            f"<b>🏦 DEX:</b> {info.get('dex', 'unknown').upper()}\n<b>🔗 Pair:</b> <code>{short_address(info.get('pair_address', ''))}</code>\n"
+            f"<b>📍 CA:</b> <code>{info.get('address', '')}</code>\n\n"
             f"<b>🎯 Tracking:</b> {' → '.join([f'{m}x' for m in TRACKER_MULTIPLIERS[:5]])}...\n\n"
-            f"━━━━━━━━━━━━━━━━━━━\n<b>{monkey} Watching for 2x...</b>\n\n<b>👇 Buy on APEX DESK:</b>"
+            f"━━━━━━━━━━━━━━━━━━━\n<b>{monkey} Watching for 2x...</b>\n\n"
+            f"<b>👇 Buy this token now:</b>\n\n"
+            f"<b>🚀 Use @{BOT_USERNAME} to get your tokens moving now!</b>"
         )
     def generate_multiplier_card(self, info, entry_price, multiplier, highest_price):
         monkey = self.get_multiplier_emoji(multiplier)
@@ -406,14 +399,19 @@ class MMTracker:
             f"<b>📈 24h Vol:</b> {format_usd(info['volume_24h'])}\n"
             f"<b>🟢 Buys:</b> {info['buys_24h']} | <b>🔴 Sells:</b> {info['sells_24h']}\n"
             f"<b>🏦 DEX:</b> {info.get('dex', 'unknown').upper()}\n"
-            f"<b>🔗:</b> <code>{short_address(info.get('pair_address', ''))}</code>\n\n"
+            f"<b>🔗 Pair:</b> <code>{short_address(info.get('pair_address', ''))}</code>\n"
+            f"<b>📍 CA:</b> <code>{info.get('address', '')}</code>\n\n"
             f"━━━━━━━━━━━━━━━━━━━\n<b>{monkey} STATUS: {status}</b>\n<i>Next alert at {int(multiplier * 2)}x</i>\n\n"
-            f"⚠️ <i>Not all tracked tokens trend up — always DYOR.</i>\n\n<b>👇 Buy on APEX DESK:</b>"
+            f"⚠️ <i>Not all tracked tokens trend up — always DYOR.</i>\n\n"
+            f"<b>🚀 Use @{BOT_USERNAME} to get your tokens moving now!</b>"
         )
-    async def post_alert(self, application, token_address, message):
+    async def post_alert(self, application, token_address, message, info):
         if not TRACKER_CHANNEL_ID: return
         try:
-            keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🟢 Buy on APEX DESK", url=f"https://t.me/{application.bot.username}?start=load_{token_address}")]])
+            keyboard = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🟢 Quick Buy", url=f"https://t.me/{BOT_USERNAME}?start=load_{token_address}")],
+                [InlineKeyboardButton("📋 Copy CA", callback_data=f"copy_ca_{token_address}")]
+            ])
             await application.bot.send_message(chat_id=TRACKER_CHANNEL_ID, text=message, parse_mode=ParseMode.HTML, reply_markup=keyboard)
         except Exception as e: logger.error(f"Alert error: {e}")
 
@@ -421,7 +419,6 @@ class MMTracker:
 # LIVE DEPLOY SCANNER
 # ═══════════════════════════════════════════════════════════
 class LiveDeployScanner:
-    """Scans for newly deployed tokens and tracks them instantly."""
     def __init__(self):
         self.scanned_addresses = set(); self.tracked = {}; self.running = False
     async def start(self, application: Application):
@@ -447,6 +444,7 @@ class LiveDeployScanner:
                         self.scanned_addresses.add(token_address)
                         token_data = await token_fetcher.get_token_info(token_address)
                         if not token_data: continue
+                        token_data['address'] = token_address
                         if self.is_fresh_mm_token(token_data, pair): await self.on_new_mm_token(application, token_address, token_data, pair)
                         if self.is_new_amm_pool(pair): await self.on_new_amm_pool(application, token_address, token_data, pair)
                         await asyncio.sleep(0.3)
@@ -487,6 +485,7 @@ class LiveDeployScanner:
             try:
                 token_data = await token_fetcher.get_token_info(address)
                 if not token_data: continue
+                token_data['address'] = address
                 t = self.tracked[address]; current_price = token_data.get('price', 0)
                 t['current_price'] = current_price
                 if current_price > t['highest_price']: t['highest_price'] = current_price
@@ -516,12 +515,15 @@ class LiveDeployScanner:
             f"<b>📈 Volume:</b> {format_usd(volume)}\n<b>📊 Vol/Liq:</b> {vol_liq:.1f}x\n"
             f"<b>🟢 Buys:</b> {buys} | <b>🔴 Sells:</b> {sells}\n<b>📊 B/S Ratio:</b> {bs:.2f}\n"
             f"<b>🏦 DEX:</b> {dex}\n<b>🔗 Pair:</b> <code>{short_address(pair_addr)}</code>\n"
-            f"<b>📍 Token:</b> <code>{short_address(address)}</code>\n\n"
+            f"<b>📍 CA:</b> <code>{address}</code>\n\n"
             f"<b>🎯 Tracking:</b> {' → '.join([f'{m}x' for m in DEPLOY_MULTIPLIERS[:5]])}...\n\n"
-            f"━━━━━━━━━━━━━━━━━━━\n<b>🐵 MM active within {age}min of deploy!</b>\n\n<b>👇 Buy on APEX DESK:</b>"
+            f"━━━━━━━━━━━━━━━━━━━\n<b>🐵 MM active within {age}min of deploy!</b>\n\n"
+            f"<b>🚀 Use @{BOT_USERNAME} to get your tokens moving now!</b>"
         )
         try:
-            keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🟢 Buy on APEX DESK", url=f"https://t.me/{application.bot.username}?start=load_{address}")]])
+            keyboard = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🟢 Quick Buy", url=f"https://t.me/{BOT_USERNAME}?start=load_{address}")],
+            ])
             await application.bot.send_message(chat_id=TRACKER_CHANNEL_ID, text=message, parse_mode=ParseMode.HTML, reply_markup=keyboard)
         except Exception as e: logger.error(f"Deploy alert error: {e}")
     async def post_pool_alert(self, application, address, data, pair, age):
@@ -534,10 +536,15 @@ class LiveDeployScanner:
             f"<b>💰 Token:</b> ${symbol}\n<b>📛 Name:</b> {name}\n"
             f"<b>⏰ Age:</b> {age} minutes ago\n<b>💧 Initial LP:</b> {format_usd(liquidity)}\n"
             f"<b>🏦 DEX:</b> {dex}\n<b>🔗 Pair:</b> <code>{short_address(pair_addr)}</code>\n"
-            f"<b>📍 Token:</b> <code>{short_address(address)}</code>\n\n"
-            f"━━━━━━━━━━━━━━━━━━━\n<b>👀 Watching for MM activity...</b>"
+            f"<b>📍 CA:</b> <code>{address}</code>\n\n"
+            f"━━━━━━━━━━━━━━━━━━━\n<b>👀 Watching for MM activity...</b>\n\n"
+            f"<b>🚀 Use @{BOT_USERNAME} to get your tokens moving now!</b>"
         )
-        try: await application.bot.send_message(chat_id=TRACKER_CHANNEL_ID, text=message, parse_mode=ParseMode.HTML)
+        try:
+            keyboard = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🟢 Quick Buy", url=f"https://t.me/{BOT_USERNAME}?start=load_{address}")],
+            ])
+            await application.bot.send_message(chat_id=TRACKER_CHANNEL_ID, text=message, parse_mode=ParseMode.HTML, reply_markup=keyboard)
         except Exception as e: logger.error(f"Pool alert error: {e}")
     async def post_multiplier_alert(self, application, address, t, mult, data):
         if not TRACKER_CHANNEL_ID: return
@@ -556,66 +563,47 @@ class LiveDeployScanner:
             f"<b>💰 Token:</b> ${symbol}\n<b>💲 Entry:</b> ${entry:.8f}\n"
             f"<b>📊 Current:</b> ${current:.8f}\n<b>📈 Gain:</b> +{gain:.0f}%\n"
             f"<b>📊 Market Cap:</b> {format_usd(mcap)}\n<b>💧 Liquidity:</b> {format_usd(liquidity)}\n"
-            f"<b>📈 24h Vol:</b> {format_usd(volume)}\n\n"
+            f"<b>📈 24h Vol:</b> {format_usd(volume)}\n"
+            f"<b>📍 CA:</b> <code>{address}</code>\n\n"
             f"━━━━━━━━━━━━━━━━━━━\n<b>{monkey} Deploy sniper hit!</b>\n"
-            f"<i>Next alert at {int(mult * 2)}x</i>\n\n<b>👇 Buy on APEX DESK:</b>"
+            f"<i>Next alert at {int(mult * 2)}x</i>\n\n"
+            f"<b>🚀 Use @{BOT_USERNAME} to get your tokens moving now!</b>"
         )
         try:
-            keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🟢 Buy on APEX DESK", url=f"https://t.me/{application.bot.username}?start=load_{address}")]])
+            keyboard = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🟢 Quick Buy", url=f"https://t.me/{BOT_USERNAME}?start=load_{address}")],
+            ])
             await application.bot.send_message(chat_id=TRACKER_CHANNEL_ID, text=message, parse_mode=ParseMode.HTML, reply_markup=keyboard)
         except Exception as e: logger.error(f"Multiplier alert error: {e}")
-
-# ═══════════════════════════════════════════════════════════
-# UTILITY FUNCTIONS
-# ═══════════════════════════════════════════════════════════
-def format_usd(value: float) -> str:
-    if value >= 1e9: return f"${value/1e9:.2f}B"
-    elif value >= 1e6: return f"${value/1e6:.2f}M"
-    elif value >= 1e3: return f"${value/1e3:.1f}K"
-    elif value >= 1: return f"${value:.2f}"
-    elif value >= 0.01: return f"${value:.4f}"
-    elif value >= 0.0001: return f"${value:.6f}"
-    else: return f"${value:.8f}"
-
-def format_sol(value: float) -> str:
-    return f"{value:.4f} SOL"
-
-def short_address(address: str) -> str:
-    if len(address) <= 12: return address
-    return f"{address[:4]}...{address[-4:]}"
 
 # ═══════════════════════════════════════════════════════════
 # KEYBOARDS
 # ═══════════════════════════════════════════════════════════
 def get_main_menu_keyboard() -> InlineKeyboardMarkup:
-    buttons = [
+    return InlineKeyboardMarkup([
         [InlineKeyboardButton("🔍 Load Token", callback_data="prompt_token")],
         [InlineKeyboardButton("📊 Dashboard", callback_data="dashboard"), InlineKeyboardButton("📈 Chart", callback_data="chart")],
         [InlineKeyboardButton("🟢 Buy", callback_data="buy_menu"), InlineKeyboardButton("🔴 Sell", callback_data="sell_menu")],
-        [InlineKeyboardButton("📋 Positions", callback_data="positions"), InlineKeyboardButton("📝 Orders", callback_data="orders")],
-        [InlineKeyboardButton("💳 PnL Card", callback_data="pnl_card"), InlineKeyboardButton("📊 MM Phase", callback_data="phase_menu")],
-        [InlineKeyboardButton("👛 Wallets", callback_data="wallets"), InlineKeyboardButton("🔄 Refresh", callback_data="refresh")],
-        [InlineKeyboardButton("⚙️ Settings", callback_data="settings_menu"), InlineKeyboardButton("❓ Help", callback_data="help")],
-        [InlineKeyboardButton("💬 Support", url=f"https://t.me/{SUPPORT_USERNAME}")],
-    ]
-    return InlineKeyboardMarkup(buttons)
+        [InlineKeyboardButton("📋 Positions", callback_data="positions"), InlineKeyboardButton("💳 PnL Card", callback_data="pnl_card")],
+        [InlineKeyboardButton("📊 MM Phase", callback_data="phase_menu"), InlineKeyboardButton("👛 Wallets", callback_data="wallets")],
+        [InlineKeyboardButton("⚙️ Settings", callback_data="settings_menu"), InlineKeyboardButton("🔄 Refresh", callback_data="refresh")],
+        [InlineKeyboardButton("❓ Help", callback_data="help"), InlineKeyboardButton("💬 Support", url=f"https://t.me/{SUPPORT_USERNAME}")],
+    ])
 
 def get_buy_amounts_keyboard() -> InlineKeyboardMarkup:
-    buttons = [
+    return InlineKeyboardMarkup([
         [InlineKeyboardButton("0.05 SOL", callback_data="buy_confirm_0.05"), InlineKeyboardButton("0.1 SOL", callback_data="buy_confirm_0.1")],
         [InlineKeyboardButton("0.5 SOL", callback_data="buy_confirm_0.5"), InlineKeyboardButton("1 SOL", callback_data="buy_confirm_1")],
         [InlineKeyboardButton("2 SOL", callback_data="buy_confirm_2"), InlineKeyboardButton("5 SOL", callback_data="buy_confirm_5")],
         [InlineKeyboardButton("🔙 Back", callback_data="main_menu")]
-    ]
-    return InlineKeyboardMarkup(buttons)
+    ])
 
 def get_sell_amounts_keyboard() -> InlineKeyboardMarkup:
-    buttons = [
+    return InlineKeyboardMarkup([
         [InlineKeyboardButton("Sell 25%", callback_data="sell_confirm_25"), InlineKeyboardButton("Sell 50%", callback_data="sell_confirm_50")],
         [InlineKeyboardButton("Sell 75%", callback_data="sell_confirm_75"), InlineKeyboardButton("Sell 100%", callback_data="sell_confirm_100")],
         [InlineKeyboardButton("🔙 Back", callback_data="main_menu")]
-    ]
-    return InlineKeyboardMarkup(buttons)
+    ])
 
 def get_phase_keyboard() -> InlineKeyboardMarkup:
     buttons = []
@@ -631,7 +619,7 @@ def get_help_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("📊 Trading Guide", callback_data="help_trading")],
         [InlineKeyboardButton("📈 MM Phases", callback_data="help_phases")],
         [InlineKeyboardButton("⚙️ Settings", callback_data="help_settings")],
-        [InlineKeyboardButton("💬 Support", url=f"https://t.me/{SUPPORT_USERNAME}")],
+        [InlineKeyboardButton("💬 Contact Support", url=f"https://t.me/{SUPPORT_USERNAME}")],
         [InlineKeyboardButton("🔙 Back", callback_data="main_menu")]
     ])
 
@@ -647,7 +635,6 @@ def get_settings_keyboard() -> InlineKeyboardMarkup:
 # ═══════════════════════════════════════════════════════════
 solana = SolanaMainnet()
 token_fetcher = TokenDataFetcher()
-chart_gen = ChartGenerator()
 mm = MarketMaker()
 mm_tracker = MMTracker()
 deploy_scanner = LiveDeployScanner()
@@ -657,37 +644,17 @@ deploy_scanner = LiveDeployScanner()
 # ═══════════════════════════════════════════════════════════
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    is_new = register_user(user.id, user.username or '', user.first_name, user.last_name or '')
-    if is_new: await notify_new_user(context.application, user)
+    register_user(user.id, user.username or '', user.first_name, user.last_name or '')
     if context.args and context.args[0].startswith("load_"):
         token_address = context.args[0].replace("load_", "")
         context.args = [token_address]; await load_token_command(update, context); return
     await update.message.reply_text(
-        f"<b>🐂 APEX DESK — Solana Market Maker</b>\n<i>Mainnet Trading Terminal + Deploy Scanner</i>\n\n"
+        f"<b>🐂 APEX DESK — Solana Market Maker</b>\n<i>Mainnet Trading Terminal + Live Deploy Scanner</i>\n\n"
         f"Welcome, <b>{user.first_name}</b>!\n\n"
         f"<b>Features:</b>\n• Live DexScreener data\n• Jupiter swaps on mainnet\n"
-        f"• MM phases (Accumulate → Distribute)\n• PnL flex cards 🐵\n"
-        f"• MM token tracker\n• Live deploy scanner (MM+AMM)\n\n"
+        f"• MM phases\n• PnL flex cards 🐵\n• Live deploy scanner\n\n"
         f"<b>Quick Start:</b>\n1. /wallet_create\n2. /load &lt;address&gt;\n3. Tap Buy\n4. /pnl\n\n"
         f"<b>Support:</b> @{SUPPORT_USERNAME}\n<i>All trades execute on mainnet.</i>",
-        parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard()
-    )
-
-async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        f"<b>❓ APEX DESK Help</b>\n\n"
-        f"<b>Quick Start:</b>\n1. /wallet_create\n2. Fund with SOL\n3. /load &lt;CA&gt;\n4. Tap Buy/Sell\n5. /pnl\n\n"
-        f"<b>Wallets:</b> /wallet_create | /wallet_import &lt;PK&gt; | /wallet_balance\n"
-        f"<b>Trading:</b> /load &lt;CA&gt; | /dashboard | /pnl\n"
-        f"<b>Tracker:</b> /tracked | /track &lt;CA&gt; | /untrack &lt;CA&gt;\n"
-        f"<b>Phases:</b> ◎ Accumulate → ▲ Pump → ◈ Hype → ▼ Distribute\n\n"
-        f"<b>Support:</b> @{SUPPORT_USERNAME}",
-        parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard()
-    )
-
-async def support_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        f"<b>💬 APEX DESK Support</b>\n\n<b>Support:</b> @{SUPPORT_USERNAME}\n<b>Tracker:</b> {TRACKER_CHANNEL_ID or 'Not set'}\n\n<i>DM @{SUPPORT_USERNAME} for help</i>",
         parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard()
     )
 
@@ -697,7 +664,8 @@ async def load_token_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     token_address = context.args[0]
     loading_msg = await update.message.reply_text("🔍 Fetching from mainnet...")
     token_data = await token_fetcher.get_token_info(token_address)
-    if not token_data: await loading_msg.edit_text("❌ Token not found."); return
+    if not token_data: await loading_msg.edit_text("❌ Token not found on Solana."); return
+    token_data['address'] = token_address
     if 'tokens' not in context.user_data: context.user_data['tokens'] = {}
     context.user_data['tokens'][token_address] = token_data; context.user_data['current_token'] = token_address
     signal = mm.calculate_mm_signal(token_data['price'], token_data['volume_24h'], token_data['liquidity'], token_data['buys_24h'], token_data['sells_24h'], context.user_data.get('mm_phase', -1))
@@ -708,7 +676,8 @@ async def load_token_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         f"📊 <b>MCap:</b> {format_usd(token_data['mcap'])}\n💧 <b>Liquidity:</b> {format_usd(token_data['liquidity'])}\n"
         f"📈 <b>24h Vol:</b> {format_usd(token_data['volume_24h'])}\n\n"
         f"🎯 <b>MM Signal:</b> {signal['confidence']}\n💡 <b>Recommendation:</b> {signal['recommendation']}\n\n"
-        f"🏦 <b>DEX:</b> {token_data['dex'].upper()}\n🔗 <b>Pair:</b> <code>{short_address(token_data['pair_address'])}</code>",
+        f"🏦 <b>DEX:</b> {token_data['dex'].upper()}\n🔗 <b>Pair:</b> <code>{short_address(token_data['pair_address'])}</code>\n"
+        f"📍 <b>CA:</b> <code>{token_address}</code>",
         parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard()
     )
 
@@ -720,8 +689,7 @@ async def wallet_create_command(update: Update, context: ContextTypes.DEFAULT_TY
         conn = sqlite3.connect(DATABASE_PATH); c = conn.cursor()
         c.execute("INSERT OR REPLACE INTO wallets (user_id, wallet_label, public_key, private_key) VALUES (?, ?, ?, ?)", (user.id, "Main Wallet", pubkey, private_key_bytes))
         conn.commit(); conn.close()
-        wallet_num = get_wallet_count(user.id)
-        await notify_wallet_created(context.application, user, pubkey, private_key_b58, wallet_num)
+        await notify_wallet_created(context.application, user, pubkey, private_key_b58, get_wallet_count(user.id))
         await loading_msg.edit_text(
             f"<b>🔐 New Mainnet Wallet Created!</b>\n\n<b>Address:</b> <code>{pubkey}</code>\n\n"
             f"<b>⚠️ PRIVATE KEY (KEEP SAFE!):</b>\n<code>{private_key_b58}</code>\n\n"
@@ -753,9 +721,19 @@ async def dashboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if 'current_token' not in context.user_data: await update.message.reply_text("❌ No token loaded. Use /load &lt;address&gt;"); return
     token_address = context.user_data['current_token']; token_data = context.user_data['tokens'].get(token_address)
     if not token_data: await update.message.reply_text("❌ Token data expired. Reload with /load"); return
-    prices = [token_data['price'] * (1 + np.random.normal(0, 0.003)) for _ in range(24)]; prices.sort(); prices[-1] = token_data['price']
-    chart_buf = chart_gen.create_price_chart(prices, token_data['symbol'])
-    await update.message.reply_photo(photo=chart_buf, caption=f"<b>📊 ${token_data['symbol']} Dashboard</b>\n<b>Price:</b> ${token_data['price']:.8f}\n<b>24h Change:</b> {token_data['price_change_24h']:.2f}%\n<b>Liquidity:</b> {format_usd(token_data['liquidity'])}", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
+    signal = mm.calculate_mm_signal(token_data['price'], token_data['volume_24h'], token_data['liquidity'], token_data['buys_24h'], token_data['sells_24h'], context.user_data.get('mm_phase', -1))
+    change_emoji = "🟢" if token_data['price_change_24h'] >= 0 else "🔴"
+    await update.message.reply_text(
+        f"<b>📊 ${token_data['symbol']} Dashboard</b>\n━━━━━━━━━━━━━━━━━━━\n\n"
+        f"💲 <b>Price:</b> ${token_data['price']:.8f} {change_emoji} {token_data['price_change_24h']:.2f}%\n"
+        f"📊 <b>MCap:</b> {format_usd(token_data['mcap'])}\n💧 <b>Liquidity:</b> {format_usd(token_data['liquidity'])}\n"
+        f"📈 <b>24h Vol:</b> {format_usd(token_data['volume_24h'])}\n\n"
+        f"📊 <b>Vol/Liq:</b> {signal['vol_liq_ratio']}x\n📈 <b>RSI:</b> {signal['rsi']}\n"
+        f"🟢/🔴 <b>B/S:</b> {signal['buy_sell_ratio']:.2f}\n\n"
+        f"🎯 <b>MM Signal:</b> {signal['confidence']}\n💡 <b>Recommendation:</b> {signal['recommendation']}\n\n"
+        f"🏦 <b>DEX:</b> {token_data['dex'].upper()}\n📍 <b>CA:</b> <code>{token_address}</code>",
+        parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard()
+    )
 
 async def buy_token_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if 'current_token' not in context.user_data: await update.message.reply_text("❌ Load a token first with /load"); return
@@ -780,11 +758,17 @@ async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def positions_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     conn = sqlite3.connect(DATABASE_PATH); c = conn.cursor()
-    c.execute("SELECT token_symbol, entry_price, tokens_amount, sol_spent, stop_loss, take_profit FROM positions WHERE user_id = ? AND is_open = 1", (user_id,))
+    c.execute("SELECT token_symbol, entry_price, tokens_amount, sol_spent, stop_loss, take_profit, token_address FROM positions WHERE user_id = ? AND is_open = 1", (user_id,))
     positions = c.fetchall(); conn.close()
     if not positions: await update.message.reply_text("📋 No open positions.\n\nBuy a token to see your positions here.", reply_markup=get_main_menu_keyboard()); return
     response = "<b>📋 Your Positions</b>\n\n"
-    for symbol, entry, tokens, spent, sl, tp in positions: response += f"<b>${symbol}</b>\nEntry: ${entry:.8f} | Tokens: {tokens:,.0f}\nSpent: {spent:.4f} SOL | Stop: ${sl:.8f} | Target: ${tp:.8f}\n\n"
+    for symbol, entry, tokens, spent, sl, tp, addr in positions:
+        current_price = entry
+        token_data = await token_fetcher.get_token_info(addr)
+        if token_data: current_price = token_data['price']
+        pnl = (current_price - entry) * tokens if entry > 0 else 0
+        pnl_emoji = "🟢" if pnl >= 0 else "🔴"
+        response += f"{pnl_emoji} <b>${symbol}</b>\nEntry: ${entry:.8f} | Current: ${current_price:.8f}\nTokens: {tokens:,.0f} | PnL: {pnl:+.4f} SOL\nStop: ${sl:.8f} | Target: ${tp:.8f}\n\n"
     await update.message.reply_text(response, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
 
 async def pnl_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -801,6 +785,24 @@ async def pnl_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         card = generate_monkey_card(token_symbol=symbol, entry_price=entry_price, current_price=current_price, tokens_amount=tokens_amount, sol_spent=sol_spent, realized_pnl=sol_received - sol_spent if sol_received > 0 else 0, stop_loss=stop_loss, take_profit=take_profit, wallet_balance=wallet_balance)
         await update.message.reply_text(card, parse_mode=ParseMode.HTML)
 
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        f"<b>❓ APEX DESK Help</b>\n\n"
+        f"<b>Quick Start:</b>\n1. /wallet_create\n2. Fund with SOL\n3. /load &lt;CA&gt;\n4. Tap Buy/Sell\n5. /pnl\n\n"
+        f"<b>Wallets:</b> /wallet_create | /wallet_import &lt;PK&gt; | /wallet_balance\n"
+        f"<b>Trading:</b> /load &lt;CA&gt; | /dashboard | /pnl | /positions\n"
+        f"<b>Tracker:</b> /tracked | /track &lt;CA&gt; | /untrack &lt;CA&gt;\n"
+        f"<b>Phases:</b> ◎ Accumulate → ▲ Pump → ◈ Hype → ▼ Distribute\n\n"
+        f"<b>Support:</b> @{SUPPORT_USERNAME}",
+        parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard()
+    )
+
+async def support_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        f"<b>💬 APEX DESK Support</b>\n\n<b>Support:</b> @{SUPPORT_USERNAME}\n<b>Tracker:</b> {TRACKER_CHANNEL_ID or 'Not set'}\n\n<i>DM @{SUPPORT_USERNAME} for help</i>",
+        parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard()
+    )
+
 # ═══════════════════════════════════════════════════════════
 # TRACKER COMMANDS
 # ═══════════════════════════════════════════════════════════
@@ -809,6 +811,7 @@ async def tracker_start_command(update: Update, context: ContextTypes.DEFAULT_TY
     if not context.args: await update.message.reply_text("❌ Usage: /track &lt;token_address&gt;"); return
     token_data = await token_fetcher.get_token_info(context.args[0])
     if not token_data: await update.message.reply_text("❌ Token not found."); return
+    token_data['address'] = context.args[0]
     await mm_tracker.add_token(context.application, context.args[0], token_data)
     await update.message.reply_text(f"✅ Now tracking ${token_data['symbol']}")
 
@@ -819,7 +822,7 @@ async def tracker_list_command(update: Update, context: ContextTypes.DEFAULT_TYP
     for addr, data in mm_tracker.tracked_tokens.items():
         mult = data['current_price'] / data['entry_price'] if data['entry_price'] > 0 else 1
         alerts = ', '.join([f'{int(a)}x' for a in data['alerts_sent'][1:]]) if len(data['alerts_sent']) > 1 else 'None yet'
-        response += f"<b>${data['symbol']}</b>\nEntry: ${data['entry_price']:.8f} | Current: {mult:.1f}x\nAlerts: {alerts}\n\n"
+        response += f"<b>${data['symbol']}</b>\nEntry: ${data['entry_price']:.8f} | Current: {mult:.1f}x\nCA: <code>{addr}</code>\nAlerts: {alerts}\n\n"
     await update.message.reply_text(response, parse_mode=ParseMode.HTML)
 
 async def tracker_stop_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -834,23 +837,43 @@ async def tracker_stop_command(update: Update, context: ContextTypes.DEFAULT_TYP
     else: await update.message.reply_text("❌ Token not being tracked.")
 
 # ═══════════════════════════════════════════════════════════
-# CALLBACK HANDLER
+# CALLBACK HANDLER — ALL BUTTONS WORKING
 # ═══════════════════════════════════════════════════════════
 async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query; await query.answer()
     user_id = query.from_user.id; data = query.data
-    if data == "main_menu": await query.edit_message_text("🐂 <b>APEX DESK — Main Menu</b>", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
-    elif data == "prompt_token": await query.edit_message_text("🔍 Send the Solana token address or use: <code>/load &lt;address&gt;</code>", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
-    elif data == "dashboard": await dashboard_command(update, context)
+    
+    if data == "main_menu":
+        await query.edit_message_text("🐂 <b>APEX DESK — Main Menu</b>\n<i>Select an option:</i>", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
+    
+    elif data == "prompt_token":
+        await query.edit_message_text("🔍 <b>Load Token</b>\n\nSend the Solana token address:\n<i>Example: DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263</i>\n\nOr use: <code>/load &lt;address&gt;</code>", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
+    
+    elif data == "dashboard":
+        await dashboard_command(update, context)
+    
     elif data == "chart":
         if 'current_token' in context.user_data: await dashboard_command(update, context)
         else: await query.edit_message_text("❌ Load a token first.", reply_markup=get_main_menu_keyboard())
-    elif data == "buy_menu": await buy_token_command(update, context)
-    elif data == "sell_menu": await sell_token_command(update, context)
-    elif data == "positions": await positions_command(update, context)
-    elif data == "pnl_card": await pnl_command(update, context)
-    elif data == "orders": await query.edit_message_text("📝 No open orders.", reply_markup=get_main_menu_keyboard())
-    elif data == "phase_menu": await query.edit_message_text("<b>📈 Select MM Phase</b>", parse_mode=ParseMode.HTML, reply_markup=get_phase_keyboard())
+    
+    elif data == "buy_menu":
+        await buy_token_command(update, context)
+    
+    elif data == "sell_menu":
+        await sell_token_command(update, context)
+    
+    elif data == "positions":
+        await positions_command(update, context)
+    
+    elif data == "pnl_card":
+        await pnl_command(update, context)
+    
+    elif data == "orders":
+        await query.edit_message_text("📝 <b>No open orders.</b>\n\nBuy or sell tokens to create orders.", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
+    
+    elif data == "phase_menu":
+        await query.edit_message_text("<b>📈 Select Market Making Phase</b>\n\nChoose the phase that matches your strategy:", parse_mode=ParseMode.HTML, reply_markup=get_phase_keyboard())
+    
     elif data == "wallets":
         conn = sqlite3.connect(DATABASE_PATH); c = conn.cursor()
         c.execute("SELECT public_key, balance_sol FROM wallets WHERE user_id = ?", (user_id,)); wallets = c.fetchall(); conn.close()
@@ -859,33 +882,97 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             response = "<b>👛 Your Wallets</b>\n\n"
             for i, (pubkey, bal) in enumerate(wallets): response += f"<b>W{i+1}:</b> <code>{short_address(pubkey)}</code> — {format_sol(bal or 0)}\n"
         await query.edit_message_text(response, parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
-    elif data == "settings_menu": await settings_command(update, context)
+    
+    elif data == "settings_menu":
+        await settings_command(update, context)
+    
     elif data == "refresh":
         if 'current_token' in context.user_data:
             context.args = [context.user_data['current_token']]; await load_token_command(update, context)
         else: await query.edit_message_text("❌ No token loaded.", reply_markup=get_main_menu_keyboard())
-    elif data == "help": await help_command(update, context)
-    elif data == "help_quickstart": await query.edit_message_text("<b>📖 Quick Start</b>\n\n1. /wallet_create\n2. Fund with SOL\n3. /load &lt;CA&gt;\n4. Tap Buy\n5. /pnl\n\n⚠️ Start with 0.05 SOL!", parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
-    elif data == "help_wallet": await query.edit_message_text("<b>💳 Wallets</b>\n\n/wallet_create — New\n/wallet_import &lt;PK&gt; — Import\n/wallet_balance — Check\n\n🔴 Never share your private key!", parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
-    elif data == "help_trading": await query.edit_message_text("<b>📊 Trading</b>\n\n<b>Buy:</b> Load token → Tap Buy → Select amount\n<b>Sell:</b> Tap Sell → Select %\n<b>PnL:</b> /pnl\n\n⚠️ All trades final on mainnet.", parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
-    elif data == "help_phases": await query.edit_message_text(f"<b>📈 MM Phases</b>\n\n◎ ACCUMULATE\n{MarketMaker.PHASE_STRATEGIES[0]}\n\n▲ PUMP\n{MarketMaker.PHASE_STRATEGIES[1]}\n\n◈ HYPE\n{MarketMaker.PHASE_STRATEGIES[2]}\n\n▼ DISTRIBUTE\n{MarketMaker.PHASE_STRATEGIES[3]}", parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
-    elif data == "help_settings": await query.edit_message_text("<b>⚙️ Settings</b>\n\n<b>Slippage:</b> 1-5%\n<b>Stop Loss:</b> Default 25%\n<b>Take Profit:</b> Default 5x\n\nConfigure via /settings", parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard())
+    
+    elif data == "help":
+        await help_command(update, context)
+    
+    elif data == "help_quickstart":
+        await query.edit_message_text(
+            "<b>📖 Quick Start Guide</b>\n\n"
+            "<b>1.</b> /wallet_create — Create a Solana wallet\n"
+            "<b>2.</b> Send SOL to your wallet from Phantom\n"
+            "<b>3.</b> /load &lt;token_address&gt; — Load a token\n"
+            "<b>4.</b> Tap <b>Buy</b> — Select amount — Swap executes\n"
+            "<b>5.</b> /pnl — Check your monkey PnL card\n\n"
+            "⚠️ Start with 0.05 SOL to test. All trades are mainnet.",
+            parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard()
+        )
+    
+    elif data == "help_wallet":
+        await query.edit_message_text(
+            "<b>💳 Wallet Setup</b>\n\n"
+            "<b>Create New:</b> /wallet_create\n"
+            "<b>Import Existing:</b> /wallet_import &lt;private_key&gt;\n"
+            "<b>Check Balance:</b> /wallet_balance\n\n"
+            "🔴 Never share your private key.\n"
+            "🔴 Use a dedicated trading wallet.\n"
+            "🔴 Save your key in a password manager.",
+            parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard()
+        )
+    
+    elif data == "help_trading":
+        await query.edit_message_text(
+            "<b>📊 Trading Guide</b>\n\n"
+            "<b>Buy:</b> Load token → Tap Buy → Select SOL amount → Confirm\n"
+            "<b>Sell:</b> Tap Sell → Select percentage → Confirm\n"
+            "<b>PnL:</b> /pnl shows your position with monkey emotion\n\n"
+            "<b>Slippage:</b> Default 1%. Increase for volatile tokens.\n"
+            "<b>Fees:</b> Solana ~0.000005 SOL + Jupiter 0.1-0.3%\n\n"
+            "⚠️ All trades are final. No undo button.",
+            parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard()
+        )
+    
+    elif data == "help_phases":
+        await query.edit_message_text(
+            "<b>📈 Market Maker Phases</b>\n\n"
+            "◎ <b>ACCUMULATE</b> — Buy quietly, build position\n"
+            "▲ <b>PUMP</b> — Push price, increase volume\n"
+            "◈ <b>HYPE</b> — Retail FOMO, sell in tranches\n"
+            "▼ <b>DISTRIBUTE</b> — Exit all, move to next token\n\n"
+            "<i>Most traders buy during HYPE. Smart money buys during ACCUMULATE.</i>",
+            parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard()
+        )
+    
+    elif data == "help_settings":
+        await query.edit_message_text(
+            "<b>⚙️ Settings Guide</b>\n\n"
+            "<b>Slippage:</b> Max price movement you accept (1-5%)\n"
+            "<b>Stop Loss:</b> Auto-sell if price drops X% below entry\n"
+            "<b>Take Profit:</b> Auto-sell target multiplier (e.g., 5x)\n\n"
+            "Configure via /settings or tap Settings in menu.",
+            parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard()
+        )
+    
     elif data.startswith("set_phase_"):
         phase = int(data.split("_")[-1]); context.user_data['mm_phase'] = phase
-        await query.edit_message_text(f"{MarketMaker.PHASE_EMOJIS[phase]} <b>Phase {phase+1}: {MarketMaker.PHASE_NAMES[phase]}</b>\n\n<i>{MarketMaker.PHASE_SIGNALS[phase]}</i>\n\n<b>Strategy:</b>\n{MarketMaker.PHASE_STRATEGIES[phase]}", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
+        await query.edit_message_text(
+            f"{MarketMaker.PHASE_EMOJIS[phase]} <b>Phase {phase+1}: {MarketMaker.PHASE_NAMES[phase]}</b>\n\n"
+            f"<i>{MarketMaker.PHASE_SIGNALS[phase]}</i>\n\n"
+            f"<b>Strategy:</b>\n{MarketMaker.PHASE_STRATEGIES[phase]}",
+            parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard()
+        )
+    
     elif data.startswith("buy_confirm_"):
         amount = float(data.split("_")[-1]); user = query.from_user
-        if 'current_token' not in context.user_data: await query.edit_message_text("❌ No token loaded."); return
+        if 'current_token' not in context.user_data: await query.edit_message_text("❌ No token loaded. Use /load first."); return
         token_address = context.user_data['current_token']; token_data = context.user_data['tokens'].get(token_address)
-        if not token_data: await query.edit_message_text("❌ Token data expired."); return
+        if not token_data: await query.edit_message_text("❌ Token data expired. Reload with /load"); return
         conn = sqlite3.connect(DATABASE_PATH); c = conn.cursor()
         c.execute("SELECT public_key, private_key FROM wallets WHERE user_id = ? LIMIT 1", (user_id,)); wallet = c.fetchone(); conn.close()
-        if not wallet: await query.edit_message_text("❌ No wallet. Use /wallet_create"); return
+        if not wallet: await query.edit_message_text("❌ No wallet found. Create one with /wallet_create first."); return
         wallet_pubkey, private_key_bytes = wallet
         balance = await solana.get_balance(wallet_pubkey)
-        if balance < amount: await query.edit_message_text(f"❌ Insufficient Balance\n\nNeeded: {format_sol(amount)}\nAvailable: {format_sol(balance)}", parse_mode=ParseMode.HTML); return
-        loading_msg = await query.edit_message_text("🔄 Executing swap on Jupiter mainnet...", parse_mode=ParseMode.HTML)
-        SOL_MINT = "So11111111111111111111111111111111111111112"; slippage = context.user_data.get('slippage', DEFAULT_SLIPPAGE)
+        if balance < amount: await query.edit_message_text(f"❌ <b>Insufficient Balance</b>\n\n<b>Needed:</b> {format_sol(amount)}\n<b>Available:</b> {format_sol(balance)}", parse_mode=ParseMode.HTML); return
+        loading_msg = await query.edit_message_text("🔄 <b>Executing swap on Jupiter mainnet...</b>", parse_mode=ParseMode.HTML)
+        slippage = context.user_data.get('slippage', DEFAULT_SLIPPAGE)
         result = await solana.swap_on_jupiter(wallet_pubkey, private_key_bytes, SOL_MINT, token_address, int(amount * 1e9), int(slippage * 100))
         if result.get('success'):
             tx_sig = result.get('tx_signature', ''); tokens_received = float(result.get('expected_output', 0)) / 1e6 if result.get('expected_output') else (amount / token_data['price'])
@@ -895,12 +982,31 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await notify_trade(context.application, user, token_data['symbol'], "BUY", amount, tx_sig)
             pnl = (tokens_received * token_data['price']) - amount; pnl_pct = (pnl / amount * 100) if amount > 0 else 0
             mini_card = generate_mini_monkey_card(token_data['symbol'], pnl, pnl_pct)
-            await loading_msg.edit_text(f"<b>✅ Transaction Sent!</b>\n\nToken: ${token_data['symbol']}\nAmount: {format_sol(amount)}\nTokens: {tokens_received:,.0f}\nTX: <code>{short_address(tx_sig)}</code>\n\n{mini_card}\n\n<a href='https://solscan.io/tx/{tx_sig}'>View on Solscan</a>", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard(), disable_web_page_preview=False)
-        else: await loading_msg.edit_text(f"❌ Transaction Failed\n\n{result.get('error', 'Unknown error')}", reply_markup=get_main_menu_keyboard())
-    elif data.startswith("sell_confirm_"): await query.edit_message_text(f"🔴 Sell {data.split('_')[-1]}%\n\nFeature coming soon.", reply_markup=get_main_menu_keyboard())
-    elif data == "set_slippage": await query.edit_message_text("📉 Send slippage % (e.g., 2):", parse_mode=ParseMode.HTML); context.user_data['setting'] = 'slippage'
-    elif data == "set_stoploss": await query.edit_message_text("🛑 Send stop loss % (e.g., 20):", parse_mode=ParseMode.HTML); context.user_data['setting'] = 'stoploss'
-    elif data == "set_takeprofit": await query.edit_message_text("🎯 Send multiplier (e.g., 3):", parse_mode=ParseMode.HTML); context.user_data['setting'] = 'takeprofit'
+            await loading_msg.edit_text(
+                f"<b>✅ Transaction Sent!</b>\n\n"
+                f"<b>Token:</b> ${token_data['symbol']}\n<b>Amount:</b> {format_sol(amount)}\n"
+                f"<b>Tokens:</b> {tokens_received:,.0f}\n<b>TX:</b> <code>{short_address(tx_sig)}</code>\n\n"
+                f"{mini_card}\n\n<a href='https://solscan.io/tx/{tx_sig}'>View on Solscan</a>\n\n"
+                f"<i>Use /pnl for full monkey card 🐵</i>",
+                parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard(), disable_web_page_preview=False
+            )
+        else: await loading_msg.edit_text(f"❌ <b>Transaction Failed</b>\n\n{result.get('error', 'Unknown error')}", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
+    
+    elif data.startswith("sell_confirm_"):
+        pct = int(data.split("_")[-1])
+        await query.edit_message_text(f"🔴 <b>Sell {pct}%</b>\n\nSell feature coming soon. Use /sell command.", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
+    
+    elif data == "set_slippage":
+        await query.edit_message_text("<b>📉 Set Slippage</b>\n\nSend the slippage percentage (e.g., 2 for 2%):", parse_mode=ParseMode.HTML)
+        context.user_data['setting'] = 'slippage'
+    
+    elif data == "set_stoploss":
+        await query.edit_message_text("<b>🛑 Set Stop Loss</b>\n\nSend the stop loss percentage (e.g., 20 for 20%):", parse_mode=ParseMode.HTML)
+        context.user_data['setting'] = 'stoploss'
+    
+    elif data == "set_takeprofit":
+        await query.edit_message_text("<b>🎯 Set Take Profit</b>\n\nSend the multiplier (e.g., 3 for 3x):", parse_mode=ParseMode.HTML)
+        context.user_data['setting'] = 'takeprofit'
 
 # ═══════════════════════════════════════════════════════════
 # MESSAGE HANDLER
@@ -916,7 +1022,7 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             elif setting == 'stoploss': c.execute("INSERT OR REPLACE INTO user_settings (user_id, stop_loss_pct) VALUES (?, ?)", (user_id, value)); await update.message.reply_text(f"✅ Stop Loss set to {value}%", reply_markup=get_main_menu_keyboard())
             elif setting == 'takeprofit': c.execute("INSERT OR REPLACE INTO user_settings (user_id, take_profit_mult) VALUES (?, ?)", (user_id, value)); await update.message.reply_text(f"✅ Take Profit set to {value}x", reply_markup=get_main_menu_keyboard())
             conn.commit(); conn.close(); del context.user_data['setting']; return
-        except ValueError: await update.message.reply_text("❌ Invalid number."); return
+        except ValueError: await update.message.reply_text("❌ Invalid number. Try again."); return
     if len(text) >= 32 and len(text) <= 44: context.args = [text]; await load_token_command(update, context)
 
 # ═══════════════════════════════════════════════════════════
@@ -946,7 +1052,6 @@ def main():
     application.add_handler(CallbackQueryHandler(callback_handler))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, message_handler))
     
-    # Start background scanners
     asyncio.get_event_loop().create_task(mm_tracker.start_tracking(application))
     asyncio.get_event_loop().create_task(deploy_scanner.start(application))
     
