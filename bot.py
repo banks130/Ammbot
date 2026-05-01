@@ -319,12 +319,16 @@ class MMTracker:
                 addr = token.get('tokenAddress', '')
                 if not addr or addr in self.tracked_tokens: continue
                 info = await token_fetcher.get_token_info(addr)
-                if info and self.is_mm_token(info): await self.add_token(application, addr, info); await asyncio.sleep(1)
+                if info and self.is_mm_token(info):
+                    info['address'] = addr
+                    await self.add_token(application, addr, info); await asyncio.sleep(1)
             for pair in (await token_fetcher.get_new_pairs(20)):
                 addr = pair.get('baseToken', {}).get('address', '')
                 if not addr or addr in self.tracked_tokens: continue
                 info = await token_fetcher.get_token_info(addr)
-                if info and self.is_mm_token(info): await self.add_token(application, addr, info); await asyncio.sleep(1)
+                if info and self.is_mm_token(info):
+                    info['address'] = addr
+                    await self.add_token(application, addr, info); await asyncio.sleep(1)
         except Exception as e: logger.error(f"Scan error: {e}")
     def is_mm_token(self, info):
         if info['liquidity'] < TRACKER_MIN_LIQUIDITY: return False
@@ -345,6 +349,7 @@ class MMTracker:
         t = self.tracked_tokens[addr]; ep = t['entry_price']
         info = await token_fetcher.get_token_info(addr)
         if not info: return
+        info['address'] = addr
         t['current_price'] = info['price']
         if info['price'] > t['highest_price']: t['highest_price'] = info['price']
         mult = info['price'] / ep if ep > 0 else 1.0
@@ -363,27 +368,49 @@ class MMTracker:
         elif mult >= 2: return "🔥"
         return "👀"
     def generate_entry_card(self, info):
-        monkey = "🐵" if info['price_change_24h'] > 10 else "🙈"
-        vol_liq = info['volume_24h'] / info['liquidity'] if info['liquidity'] > 0 else 0
-        bs = info['buys_24h'] / info['sells_24h'] if info['sells_24h'] > 0 else 1.0
+        monkey = "🐵" if info.get('price_change_24h', 0) > 10 else "🙈"
+        symbol = info.get('symbol', '???'); name = info.get('name', symbol)
+        price = info.get('price', 0); liquidity = info.get('liquidity', 0)
+        volume = info.get('volume_24h', 0); mcap = info.get('mcap', 0)
+        buys = info.get('buys_24h', 0); sells = info.get('sells_24h', 0)
+        pair_addr = info.get('pair_address', ''); dex = info.get('dex', 'unknown').upper()
+        address = info.get('address', ''); price_change = info.get('price_change_24h', 0)
+        vol_liq = volume / liquidity if liquidity > 0 else 0
+        bs = buys / sells if sells > 0 else 1.0
+        tokens_per_sol = 1 / price if price > 0 else 0
+        price_impact = (volume / liquidity * 0.1) if liquidity > 0 else 0
         return (
             f"<b>🐂 MM ACTIVITY DETECTED</b>\n━━━━━━━━━━━━━━━━━━━\n\n"
-            f"<b>💰 Token:</b> ${info['symbol']}\n<b>📛 Name:</b> {info.get('name', info['symbol'])}\n"
-            f"<b>💲 Entry Price:</b> ${info['price']:.8f}\n<b>📊 Market Cap:</b> {format_usd(info['mcap'])}\n"
-            f"<b>💧 Liquidity:</b> {format_usd(info['liquidity'])}\n<b>📈 24h Volume:</b> {format_usd(info['volume_24h'])}\n"
-            f"<b>📊 Vol/Liq:</b> {vol_liq:.1f}x\n<b>📈 24h Change:</b> {info['price_change_24h']:+.1f}%\n"
-            f"<b>🟢 Buys:</b> {info['buys_24h']} | <b>🔴 Sells:</b> {info['sells_24h']}\n<b>📊 B/S Ratio:</b> {bs:.2f}\n"
-            f"<b>🏦 DEX:</b> {info.get('dex', 'unknown').upper()}\n<b>🔗 Pair:</b> <code>{short_address(info.get('pair_address', ''))}</code>\n"
-            f"<b>📍 CA:</b> <code>{info.get('address', '')}</code>\n\n"
+            f"<b>💰 {symbol} | {name}</b>\n"
+            f"<b>📍 CA:</b> <code>{address}</code>\n"
+            f"<b>🔗 LP:</b> <code>{short_address(pair_addr)}</code>\n"
+            f"<b>🏦 DEX:</b> {dex}\n\n"
+            f"<b>💲 Price:</b> ${price:.8f} | <b>24h:</b> {price_change:+.1f}%\n"
+            f"<b>📊 MCap:</b> {format_usd(mcap)}\n"
+            f"<b>💧 Liquidity:</b> {format_usd(liquidity)}\n"
+            f"<b>📈 Volume 24h:</b> {format_usd(volume)}\n"
+            f"<b>📊 Vol/Liq:</b> {vol_liq:.1f}x\n"
+            f"<b>🟢 Buys:</b> {buys} | <b>🔴 Sells:</b> {sells}\n"
+            f"<b>📊 B/S Ratio:</b> {bs:.2f}\n\n"
+            f"<b>⚖️ 1 SOL ⇄ {tokens_per_sol:,.0f} {symbol}</b>\n"
+            f"<b>🏷️ Price Impact:</b> {price_impact:.2f}%\n\n"
             f"<b>🎯 Tracking:</b> {' → '.join([f'{m}x' for m in TRACKER_MULTIPLIERS[:5]])}...\n\n"
             f"━━━━━━━━━━━━━━━━━━━\n<b>{monkey} Watching for 2x...</b>\n\n"
-            f"<b>👇 Buy this token now:</b>\n\n"
             f"<b>🚀 Use @{BOT_USERNAME} to get your tokens moving now!</b>"
         )
     def generate_multiplier_card(self, info, entry_price, multiplier, highest_price):
         monkey = self.get_multiplier_emoji(multiplier)
         gain = (multiplier - 1) * 100
         from_ath = ((info['price'] - highest_price) / highest_price * 100) if highest_price > 0 else 0
+        symbol = info.get('symbol', '???'); name = info.get('name', symbol)
+        price = info.get('price', 0); liquidity = info.get('liquidity', 0)
+        volume = info.get('volume_24h', 0); mcap = info.get('mcap', 0)
+        buys = info.get('buys_24h', 0); sells = info.get('sells_24h', 0)
+        pair_addr = info.get('pair_address', ''); dex = info.get('dex', 'unknown').upper()
+        address = info.get('address', ''); price_change = info.get('price_change_24h', 0)
+        vol_liq = volume / liquidity if liquidity > 0 else 0
+        tokens_per_sol = 1 / price if price > 0 else 0
+        price_impact = (volume / liquidity * 0.1) if liquidity > 0 else 0
         if multiplier >= 64: status = "LEGENDARY"
         elif multiplier >= 32: status = "GOD TIER"
         elif multiplier >= 16: status = "MOONING"
@@ -392,16 +419,23 @@ class MMTracker:
         else: status = "CLIMBING"
         return (
             f"<b>{monkey} {int(multiplier)}x MULTIPLIER HIT!</b>\n━━━━━━━━━━━━━━━━━━━\n\n"
-            f"<b>💰 Token:</b> ${info['symbol']}\n<b>📛 Name:</b> {info.get('name', info['symbol'])}\n"
-            f"<b>💲 Entry:</b> ${entry_price:.8f}\n<b>📊 Current:</b> ${info['price']:.8f}\n"
-            f"<b>📈 Gain:</b> +{gain:.0f}%\n<b>🏔️ ATH:</b> ${highest_price:.8f} ({from_ath:+.1f}% from ATH)\n"
-            f"<b>📊 Market Cap:</b> {format_usd(info['mcap'])}\n<b>💧 Liquidity:</b> {format_usd(info['liquidity'])}\n"
-            f"<b>📈 24h Vol:</b> {format_usd(info['volume_24h'])}\n"
-            f"<b>🟢 Buys:</b> {info['buys_24h']} | <b>🔴 Sells:</b> {info['sells_24h']}\n"
-            f"<b>🏦 DEX:</b> {info.get('dex', 'unknown').upper()}\n"
-            f"<b>🔗 Pair:</b> <code>{short_address(info.get('pair_address', ''))}</code>\n"
-            f"<b>📍 CA:</b> <code>{info.get('address', '')}</code>\n\n"
-            f"━━━━━━━━━━━━━━━━━━━\n<b>{monkey} STATUS: {status}</b>\n<i>Next alert at {int(multiplier * 2)}x</i>\n\n"
+            f"<b>💰 {symbol} | {name}</b>\n"
+            f"<b>📍 CA:</b> <code>{address}</code>\n"
+            f"<b>🔗 LP:</b> <code>{short_address(pair_addr)}</code>\n"
+            f"<b>🏦 DEX:</b> {dex}\n\n"
+            f"<b>💲 Entry:</b> ${entry_price:.8f}\n"
+            f"<b>📊 Current:</b> ${price:.8f} | <b>24h:</b> {price_change:+.1f}%\n"
+            f"<b>📈 Gain:</b> +{gain:.0f}%\n"
+            f"<b>🏔️ ATH:</b> ${highest_price:.8f} ({from_ath:+.1f}% from ATH)\n"
+            f"<b>📊 MCap:</b> {format_usd(mcap)}\n"
+            f"<b>💧 Liquidity:</b> {format_usd(liquidity)}\n"
+            f"<b>📈 Volume 24h:</b> {format_usd(volume)}\n"
+            f"<b>📊 Vol/Liq:</b> {vol_liq:.1f}x\n"
+            f"<b>🟢 Buys:</b> {buys} | <b>🔴 Sells:</b> {sells}\n\n"
+            f"<b>⚖️ 1 SOL ⇄ {tokens_per_sol:,.0f} {symbol}</b>\n"
+            f"<b>🏷️ Price Impact:</b> {price_impact:.2f}%\n\n"
+            f"━━━━━━━━━━━━━━━━━━━\n<b>{monkey} STATUS: {status}</b>\n"
+            f"<i>Next alert at {int(multiplier * 2)}x</i>\n\n"
             f"⚠️ <i>Not all tracked tokens trend up — always DYOR.</i>\n\n"
             f"<b>🚀 Use @{BOT_USERNAME} to get your tokens moving now!</b>"
         )
@@ -410,7 +444,6 @@ class MMTracker:
         try:
             keyboard = InlineKeyboardMarkup([
                 [InlineKeyboardButton("🟢 Quick Buy", url=f"https://t.me/{BOT_USERNAME}?start=load_{token_address}")],
-                [InlineKeyboardButton("📋 Copy CA", callback_data=f"copy_ca_{token_address}")]
             ])
             await application.bot.send_message(chat_id=TRACKER_CHANNEL_ID, text=message, parse_mode=ParseMode.HTML, reply_markup=keyboard)
         except Exception as e: logger.error(f"Alert error: {e}")
@@ -507,15 +540,24 @@ class LiveDeployScanner:
         dex = data.get('dex', 'unknown').upper(); pair_addr = data.get('pair_address', '')
         vol_liq = volume / liquidity if liquidity > 0 else 0
         bs = buys / sells if sells > 0 else 1.0
+        tokens_per_sol = 1 / price if price > 0 else 0
+        price_impact = (volume / liquidity * 0.1) if liquidity > 0 else 0
         message = (
             f"<b>🆕 FRESH DEPLOY + MM ACTIVE</b>\n━━━━━━━━━━━━━━━━━━━\n\n"
-            f"<b>💰 Token:</b> ${symbol}\n<b>📛 Name:</b> {name}\n"
-            f"<b>⏰ Age:</b> {age} minutes ago\n<b>💲 Price:</b> ${price:.8f}\n"
-            f"<b>📊 Market Cap:</b> {format_usd(mcap)}\n<b>💧 Liquidity:</b> {format_usd(liquidity)}\n"
-            f"<b>📈 Volume:</b> {format_usd(volume)}\n<b>📊 Vol/Liq:</b> {vol_liq:.1f}x\n"
-            f"<b>🟢 Buys:</b> {buys} | <b>🔴 Sells:</b> {sells}\n<b>📊 B/S Ratio:</b> {bs:.2f}\n"
-            f"<b>🏦 DEX:</b> {dex}\n<b>🔗 Pair:</b> <code>{short_address(pair_addr)}</code>\n"
-            f"<b>📍 CA:</b> <code>{address}</code>\n\n"
+            f"<b>💰 {symbol} | {name}</b>\n"
+            f"<b>📍 CA:</b> <code>{address}</code>\n"
+            f"<b>🔗 LP:</b> <code>{short_address(pair_addr)}</code>\n"
+            f"<b>🏦 DEX:</b> {dex}\n"
+            f"<b>⏰ Age:</b> {age} min ago\n\n"
+            f"<b>💲 Price:</b> ${price:.8f}\n"
+            f"<b>📊 MCap:</b> {format_usd(mcap)}\n"
+            f"<b>💧 Liquidity:</b> {format_usd(liquidity)}\n"
+            f"<b>📈 Volume:</b> {format_usd(volume)}\n"
+            f"<b>📊 Vol/Liq:</b> {vol_liq:.1f}x\n"
+            f"<b>🟢 Buys:</b> {buys} | <b>🔴 Sells:</b> {sells}\n"
+            f"<b>📊 B/S Ratio:</b> {bs:.2f}\n\n"
+            f"<b>⚖️ 1 SOL ⇄ {tokens_per_sol:,.0f} {symbol}</b>\n"
+            f"<b>🏷️ Price Impact:</b> {price_impact:.2f}%\n\n"
             f"<b>🎯 Tracking:</b> {' → '.join([f'{m}x' for m in DEPLOY_MULTIPLIERS[:5]])}...\n\n"
             f"━━━━━━━━━━━━━━━━━━━\n<b>🐵 MM active within {age}min of deploy!</b>\n\n"
             f"<b>🚀 Use @{BOT_USERNAME} to get your tokens moving now!</b>"
@@ -533,10 +575,12 @@ class LiveDeployScanner:
         dex = pair.get('dexId', 'unknown').upper(); pair_addr = pair.get('pairAddress', '')
         message = (
             f"<b>💧 NEW AMM POOL CREATED</b>\n━━━━━━━━━━━━━━━━━━━\n\n"
-            f"<b>💰 Token:</b> ${symbol}\n<b>📛 Name:</b> {name}\n"
-            f"<b>⏰ Age:</b> {age} minutes ago\n<b>💧 Initial LP:</b> {format_usd(liquidity)}\n"
-            f"<b>🏦 DEX:</b> {dex}\n<b>🔗 Pair:</b> <code>{short_address(pair_addr)}</code>\n"
-            f"<b>📍 CA:</b> <code>{address}</code>\n\n"
+            f"<b>💰 {symbol} | {name}</b>\n"
+            f"<b>📍 CA:</b> <code>{address}</code>\n"
+            f"<b>🔗 LP:</b> <code>{short_address(pair_addr)}</code>\n"
+            f"<b>🏦 DEX:</b> {dex}\n"
+            f"<b>⏰ Age:</b> {age} min ago\n"
+            f"<b>💧 Initial LP:</b> {format_usd(liquidity)}\n\n"
             f"━━━━━━━━━━━━━━━━━━━\n<b>👀 Watching for MM activity...</b>\n\n"
             f"<b>🚀 Use @{BOT_USERNAME} to get your tokens moving now!</b>"
         )
@@ -551,6 +595,8 @@ class LiveDeployScanner:
         symbol = t['symbol']; entry = t['entry_price']
         current = data.get('price', 0); liquidity = data.get('liquidity', 0)
         volume = data.get('volume_24h', 0); mcap = data.get('mcap', 0)
+        buys = data.get('buys_24h', 0); sells = data.get('sells_24h', 0)
+        price_change = data.get('price_change_24h', 0)
         discovered = datetime.fromisoformat(t['discovered_at']) if t.get('discovered_at') else datetime.utcnow()
         delta = datetime.utcnow() - discovered
         if delta.days > 0: time_text = f"{delta.days}d ago"
@@ -558,13 +604,21 @@ class LiveDeployScanner:
         elif delta.seconds >= 60: time_text = f"{delta.seconds // 60}m ago"
         else: time_text = f"{delta.seconds}s ago"
         gain = (mult - 1) * 100; monkey = mm_tracker.get_multiplier_emoji(mult)
+        tokens_per_sol = 1 / current if current > 0 else 0
+        price_impact = (volume / liquidity * 0.1) if liquidity > 0 else 0
         message = (
             f"<b>{monkey} {int(mult)}x SINCE DEPLOY ({time_text})</b>\n━━━━━━━━━━━━━━━━━━━\n\n"
-            f"<b>💰 Token:</b> ${symbol}\n<b>💲 Entry:</b> ${entry:.8f}\n"
-            f"<b>📊 Current:</b> ${current:.8f}\n<b>📈 Gain:</b> +{gain:.0f}%\n"
-            f"<b>📊 Market Cap:</b> {format_usd(mcap)}\n<b>💧 Liquidity:</b> {format_usd(liquidity)}\n"
-            f"<b>📈 24h Vol:</b> {format_usd(volume)}\n"
+            f"<b>💰 {symbol}</b>\n"
             f"<b>📍 CA:</b> <code>{address}</code>\n\n"
+            f"<b>💲 Entry:</b> ${entry:.8f}\n"
+            f"<b>📊 Current:</b> ${current:.8f} | <b>24h:</b> {price_change:+.1f}%\n"
+            f"<b>📈 Gain:</b> +{gain:.0f}%\n"
+            f"<b>📊 MCap:</b> {format_usd(mcap)}\n"
+            f"<b>💧 Liquidity:</b> {format_usd(liquidity)}\n"
+            f"<b>📈 Volume 24h:</b> {format_usd(volume)}\n"
+            f"<b>🟢 Buys:</b> {buys} | <b>🔴 Sells:</b> {sells}\n\n"
+            f"<b>⚖️ 1 SOL ⇄ {tokens_per_sol:,.0f} {symbol}</b>\n"
+            f"<b>🏷️ Price Impact:</b> {price_impact:.2f}%\n\n"
             f"━━━━━━━━━━━━━━━━━━━\n<b>{monkey} Deploy sniper hit!</b>\n"
             f"<i>Next alert at {int(mult * 2)}x</i>\n\n"
             f"<b>🚀 Use @{BOT_USERNAME} to get your tokens moving now!</b>"
@@ -837,7 +891,7 @@ async def tracker_stop_command(update: Update, context: ContextTypes.DEFAULT_TYP
     else: await update.message.reply_text("❌ Token not being tracked.")
 
 # ═══════════════════════════════════════════════════════════
-# CALLBACK HANDLER — ALL BUTTONS WORKING
+# CALLBACK HANDLER
 # ═══════════════════════════════════════════════════════════
 async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query; await query.answer()
@@ -912,9 +966,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "<b>Create New:</b> /wallet_create\n"
             "<b>Import Existing:</b> /wallet_import &lt;private_key&gt;\n"
             "<b>Check Balance:</b> /wallet_balance\n\n"
-            "🔴 Never share your private key.\n"
-            "🔴 Use a dedicated trading wallet.\n"
-            "🔴 Save your key in a password manager.",
+            "🔴 Never share your private key.\n🔴 Use a dedicated trading wallet.\n🔴 Save your key in a password manager.",
             parse_mode=ParseMode.HTML, reply_markup=get_help_keyboard()
         )
     
@@ -955,8 +1007,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         phase = int(data.split("_")[-1]); context.user_data['mm_phase'] = phase
         await query.edit_message_text(
             f"{MarketMaker.PHASE_EMOJIS[phase]} <b>Phase {phase+1}: {MarketMaker.PHASE_NAMES[phase]}</b>\n\n"
-            f"<i>{MarketMaker.PHASE_SIGNALS[phase]}</i>\n\n"
-            f"<b>Strategy:</b>\n{MarketMaker.PHASE_STRATEGIES[phase]}",
+            f"<i>{MarketMaker.PHASE_SIGNALS[phase]}</i>\n\n<b>Strategy:</b>\n{MarketMaker.PHASE_STRATEGIES[phase]}",
             parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard()
         )
     
@@ -983,11 +1034,9 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pnl = (tokens_received * token_data['price']) - amount; pnl_pct = (pnl / amount * 100) if amount > 0 else 0
             mini_card = generate_mini_monkey_card(token_data['symbol'], pnl, pnl_pct)
             await loading_msg.edit_text(
-                f"<b>✅ Transaction Sent!</b>\n\n"
-                f"<b>Token:</b> ${token_data['symbol']}\n<b>Amount:</b> {format_sol(amount)}\n"
-                f"<b>Tokens:</b> {tokens_received:,.0f}\n<b>TX:</b> <code>{short_address(tx_sig)}</code>\n\n"
-                f"{mini_card}\n\n<a href='https://solscan.io/tx/{tx_sig}'>View on Solscan</a>\n\n"
-                f"<i>Use /pnl for full monkey card 🐵</i>",
+                f"<b>✅ Transaction Sent!</b>\n\n<b>Token:</b> ${token_data['symbol']}\n<b>Amount:</b> {format_sol(amount)}\n"
+                f"<b>Tokens:</b> {tokens_received:,.0f}\n<b>TX:</b> <code>{short_address(tx_sig)}</code>\n\n{mini_card}\n\n"
+                f"<a href='https://solscan.io/tx/{tx_sig}'>View on Solscan</a>\n\n<i>Use /pnl for full monkey card 🐵</i>",
                 parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard(), disable_web_page_preview=False
             )
         else: await loading_msg.edit_text(f"❌ <b>Transaction Failed</b>\n\n{result.get('error', 'Unknown error')}", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
@@ -997,16 +1046,13 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(f"🔴 <b>Sell {pct}%</b>\n\nSell feature coming soon. Use /sell command.", parse_mode=ParseMode.HTML, reply_markup=get_main_menu_keyboard())
     
     elif data == "set_slippage":
-        await query.edit_message_text("<b>📉 Set Slippage</b>\n\nSend the slippage percentage (e.g., 2 for 2%):", parse_mode=ParseMode.HTML)
-        context.user_data['setting'] = 'slippage'
+        await query.edit_message_text("<b>📉 Set Slippage</b>\n\nSend the slippage percentage (e.g., 2 for 2%):", parse_mode=ParseMode.HTML); context.user_data['setting'] = 'slippage'
     
     elif data == "set_stoploss":
-        await query.edit_message_text("<b>🛑 Set Stop Loss</b>\n\nSend the stop loss percentage (e.g., 20 for 20%):", parse_mode=ParseMode.HTML)
-        context.user_data['setting'] = 'stoploss'
+        await query.edit_message_text("<b>🛑 Set Stop Loss</b>\n\nSend the stop loss percentage (e.g., 20 for 20%):", parse_mode=ParseMode.HTML); context.user_data['setting'] = 'stoploss'
     
     elif data == "set_takeprofit":
-        await query.edit_message_text("<b>🎯 Set Take Profit</b>\n\nSend the multiplier (e.g., 3 for 3x):", parse_mode=ParseMode.HTML)
-        context.user_data['setting'] = 'takeprofit'
+        await query.edit_message_text("<b>🎯 Set Take Profit</b>\n\nSend the multiplier (e.g., 3 for 3x):", parse_mode=ParseMode.HTML); context.user_data['setting'] = 'takeprofit'
 
 # ═══════════════════════════════════════════════════════════
 # MESSAGE HANDLER
