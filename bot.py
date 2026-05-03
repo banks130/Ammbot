@@ -3,42 +3,31 @@ import json
 import logging
 import sqlite3
 import time
+import re
 from datetime import datetime, timedelta
-from io import BytesIO
 from typing import Optional, List
-import base58
+
 import aiohttp
-
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import Application, CommandHandler, ContextTypes
+from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 from telegram.constants import ParseMode
-
-from solders.keypair import Keypair
-from solders.pubkey import Pubkey
-from solana.rpc.api import Client
-from solana.rpc.commitment import Confirmed
 
 from config import *
 
 # ═══════════════════════════════════════
 # LOGGING
 # ═══════════════════════════════════════
-try:
-    from config import LOG_LEVEL
-    log_level = getattr(logging, LOG_LEVEL)
-except:
-    log_level = logging.INFO
-logging.basicConfig(format='%(asctime)s - %(levelname)s - %(message)s', level=log_level)
+logging.basicConfig(format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # ═══════════════════════════════════════
 # CONSTANTS
 # ═══════════════════════════════════════
-BOT_USERNAME = "ammp_mm_bot"          # Trading bot username
-SOL_MINT = "So11111111111111111111111111111111111111112"
+BOT_USERNAME = "ammp_mm_bot"                # Your trading bot
+SOLANA_ADDRESS_RE = re.compile(r'([1-9A-HJ-NP-Za-km-z]{32,44})')
 
 # ═══════════════════════════════════════
-# DATABASE (tracked tokens only)
+# DATABASE
 # ═══════════════════════════════════════
 def init_db():
     conn = sqlite3.connect(DATABASE_PATH)
@@ -54,7 +43,7 @@ def init_db():
     conn.close()
 
 # ═══════════════════════════════════════
-# UTILITY
+# UTILITIES
 # ═══════════════════════════════════════
 def format_usd(value: float) -> str:
     if value >= 1e9: return f"${value/1e9:.2f}B"
@@ -70,7 +59,7 @@ def short_address(address: str) -> str:
     return f"{address[:4]}...{address[-4:]}"
 
 # ═══════════════════════════════════════
-# TOKEN DATA (DexScreener)
+# TOKEN DATA FETCHER (DexScreener)
 # ═══════════════════════════════════════
 class TokenDataFetcher:
     async def get_token_info(self, token_address: str) -> Optional[dict]:
@@ -116,187 +105,18 @@ class TokenDataFetcher:
         except: return []
 
 # ═══════════════════════════════════════
-# MM TRACKER (trending tokens)
+# CARD GENERATORS
 # ═══════════════════════════════════════
-class MMTracker:
-    def __init__(self):
-        self.tracked_tokens = {}; self.running = False
-        self._load_from_db()
-    def _load_from_db(self):
-        try:
-            conn = sqlite3.connect(DATABASE_PATH); c = conn.cursor()
-            c.execute("SELECT * FROM tracked_tokens WHERE is_active = 1")
-            for row in c.fetchall():
-                addr, sym, ep, cp, hp, liq, vol, lm, alerts, at, pa, dex, _ = row
-                self.tracked_tokens[addr] = {'symbol': sym, 'entry_price': ep, 'current_price': cp,
-                    'highest_price': hp, 'liquidity': liq, 'volume': vol, 'last_multiplier': lm,
-                    'alerts_sent': json.loads(alerts) if alerts else [1.0], 'added_at': at,
-                    'pair_address': pa, 'dex': dex}
-            conn.close()
-        except Exception as e: logger.error(f"DB load error: {e}")
-    def _save_to_db(self, addr):
-        try:
-            t = self.tracked_tokens.get(addr)
-            if not t: return
-            conn = sqlite3.connect(DATABASE_PATH); c = conn.cursor()
-            c.execute("INSERT OR REPLACE INTO tracked_tokens VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)",
-                      (addr, t['symbol'], t['entry_price'], t['current_price'], t['highest_price'],
-                       t['liquidity'], t['volume'], t['last_multiplier'], json.dumps(t['alerts_sent']),
-                       t.get('added_at', datetime.utcnow().isoformat()), t['pair_address'], t['dex']))
-            conn.commit(); conn.close()
-        except Exception as e: logger.error(f"DB save error: {e}")
-    async def start_tracking(self, application: Application):
-        if self.running: return
-        self.running = True; logger.info("MM Tracker started")
-        while self.running:
-            try:
-                await self.check_all_tracked_tokens(application)
-                await self.scan_for_new_tokens(application)
-            except Exception as e: logger.error(f"Tracker error: {e}")
-            await asyncio.sleep(TRACKER_CHECK_INTERVAL)
-    async def scan_for_new_tokens(self, application: Application):
-        try:
-            for token in (await token_fetcher.get_trending_tokens(30)):
-                addr = token.get('tokenAddress', '')
-                if not addr or addr in self.tracked_tokens: continue
-                info = await token_fetcher.get_token_info(addr)
-                if info and self.is_mm_token(info):
-                    info['address'] = addr
-                    await self.add_token(application, addr, info); await asyncio.sleep(1)
-            for pair in (await token_fetcher.get_new_pairs(20)):
-                addr = pair.get('baseToken', {}).get('address', '')
-                if not addr or addr in self.tracked_tokens: continue
-                info = await token_fetcher.get_token_info(addr)
-                if info and self.is_mm_token(info):
-                    info['address'] = addr
-                    await self.add_token(application, addr, info); await asyncio.sleep(1)
-        except Exception as e: logger.error(f"Scan error: {e}")
-    def is_mm_token(self, info):
-        if info['liquidity'] < TRACKER_MIN_LIQUIDITY: return False
-        if info['volume_24h'] / info['liquidity'] < 1.5: return False
-        if info['sells_24h'] > 0 and info['buys_24h'] / info['sells_24h'] < 1.2: return False
-        if info['price_change_24h'] < 5: return False
-        return True
-    async def add_token(self, application, addr, info):
-        self.tracked_tokens[addr] = {'symbol': info['symbol'], 'entry_price': info['price'],
-            'current_price': info['price'], 'highest_price': info['price'],
-            'liquidity': info['liquidity'], 'volume': info['volume_24h'],
-            'last_multiplier': 1.0, 'alerts_sent': [1.0],
-            'added_at': datetime.utcnow().isoformat(),
-            'pair_address': info.get('pair_address', ''), 'dex': info.get('dex', 'unknown')}
-        self._save_to_db(addr)
-        logger.info(f"Tracking: ${info['symbol']}")
-        await post_alert(application, addr, generate_entry_card(info))
-    async def check_all_tracked_tokens(self, application):
-        for addr in list(self.tracked_tokens.keys()):
-            try: await self.check_token(application, addr)
-            except: pass
-    async def check_token(self, application, addr):
-        t = self.tracked_tokens[addr]; ep = t['entry_price']
-        info = await token_fetcher.get_token_info(addr)
-        if not info: return
-        info['address'] = addr
-        t['current_price'] = info['price']
-        if info['price'] > t['highest_price']: t['highest_price'] = info['price']
-        mult = info['price'] / ep if ep > 0 else 1.0
-        for tm in TRACKER_MULTIPLIERS:
-            if mult >= tm and tm not in t['alerts_sent']:
-                t['alerts_sent'].append(tm); t['last_multiplier'] = tm; self._save_to_db(addr)
-                await post_alert(application, addr, generate_multiplier_card(info, ep, mult, t['highest_price']))
-                break
+def get_monkey(mult):
+    if mult >= 128: return "💀"
+    elif mult >= 64: return "🤑"
+    elif mult >= 32: return "🐵"
+    elif mult >= 16: return "🚀"
+    elif mult >= 8: return "📈"
+    elif mult >= 4: return "💎"
+    elif mult >= 2: return "🔥"
+    return "👀"
 
-# ═══════════════════════════════════════
-# LIVE DEPLOY SCANNER (new pools)
-# ═══════════════════════════════════════
-class LiveDeployScanner:
-    def __init__(self):
-        self.scanned_addresses = set(); self.tracked = {}; self.running = False
-    async def start(self, application: Application):
-        if self.running: return
-        self.running = True; logger.info("Deploy Scanner started")
-        while self.running:
-            try:
-                await self.scan_for_new_deploys(application)
-                await self.check_tracked_tokens(application)
-            except Exception as e: logger.error(f"Deploy scanner error: {e}")
-            await asyncio.sleep(DEPLOY_SCAN_INTERVAL)
-    async def scan_for_new_deploys(self, application: Application):
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(f"{DEXSCREENER_API.replace('/tokens','')}/search?q=solana") as resp:
-                    if resp.status != 200: return
-                    data = await resp.json()
-                    pairs = [p for p in data.get('pairs', []) if p.get('chainId') == 'solana']
-                    pairs.sort(key=lambda x: x.get('pairCreatedAt', 0), reverse=True)
-                    for pair in pairs[:30]:
-                        token_address = pair.get('baseToken', {}).get('address', '')
-                        if not token_address or token_address in self.scanned_addresses: continue
-                        self.scanned_addresses.add(token_address)
-                        token_data = await token_fetcher.get_token_info(token_address)
-                        if not token_data: continue
-                        token_data['address'] = token_address
-                        if self.is_fresh_mm_token(token_data, pair):
-                            await self.on_new_mm_token(application, token_address, token_data, pair)
-                        if self.is_new_amm_pool(pair):
-                            await self.on_new_amm_pool(application, token_address, token_data, pair)
-                        await asyncio.sleep(0.3)
-        except Exception as e: logger.error(f"Deploy scan error: {e}")
-    def is_fresh_mm_token(self, token_data, pair):
-        liquidity = token_data.get('liquidity', 0); volume = token_data.get('volume_24h', 0)
-        buys = token_data.get('buys_24h', 0); sells = token_data.get('sells_24h', 0)
-        price_change = token_data.get('price_change_24h', 0); created_at = pair.get('pairCreatedAt', 0)
-        age_minutes = (time.time() * 1000 - created_at) / 60000 if created_at else 999
-        if age_minutes > 30: return False
-        if liquidity < DEPLOY_MIN_LIQUIDITY: return False
-        vol_liq = volume / liquidity if liquidity > 0 else 0
-        if vol_liq > 0.5 and buys > sells: return True
-        if abs(price_change) > 10: return True
-        return False
-    def is_new_amm_pool(self, pair):
-        created_at = pair.get('pairCreatedAt', 0)
-        age_minutes = (time.time() * 1000 - created_at) / 60000 if created_at else 999
-        return age_minutes < 10 and pair.get('liquidity', {}).get('usd', 0) > 0
-    async def on_new_mm_token(self, application, address, data, pair):
-        symbol = data.get('symbol', '???'); price = data.get('price', 0)
-        liquidity = data.get('liquidity', 0); volume = data.get('volume_24h', 0)
-        created_at = pair.get('pairCreatedAt', 0)
-        age = int((time.time() * 1000 - created_at) / 60000) if created_at else 0
-        self.tracked[address] = {'symbol': symbol, 'entry_price': price, 'current_price': price,
-                                 'highest_price': price, 'liquidity': liquidity, 'volume': volume,
-                                 'alerts_sent': [1.0], 'discovered_at': datetime.utcnow().isoformat()}
-        await post_alert(application, address, generate_deploy_card(data, pair, age))
-        if address not in mm_tracker.tracked_tokens:
-            await mm_tracker.add_token(application, address, data)
-    async def on_new_amm_pool(self, application, address, data, pair):
-        symbol = data.get('symbol', '???'); liquidity = pair.get('liquidity', {}).get('usd', 0)
-        created_at = pair.get('pairCreatedAt', 0)
-        age = int((time.time() * 1000 - created_at) / 60000) if created_at else 0
-        if liquidity < 500: return
-        await post_alert(application, address, generate_pool_card(data, pair, age))
-    async def check_tracked_tokens(self, application):
-        for address in list(self.tracked.keys()):
-            try:
-                token_data = await token_fetcher.get_token_info(address)
-                if not token_data: continue
-                token_data['address'] = address
-                t = self.tracked[address]
-                t['current_price'] = token_data.get('price', 0)
-                if token_data.get('price', 0) > t['highest_price']:
-                    t['highest_price'] = token_data['price']
-                entry = t['entry_price']
-                if entry > 0:
-                    mult = token_data['price'] / entry
-                    for target_mult in DEPLOY_MULTIPLIERS:
-                        if mult >= target_mult and target_mult not in t['alerts_sent']:
-                            t['alerts_sent'].append(target_mult)
-                            await post_alert(application, address,
-                                generate_deploy_multiplier_card(t, target_mult, token_data))
-                            break
-            except: pass
-
-# ═══════════════════════════════════════
-# CARD GENERATORS (Detailed format)
-# ═══════════════════════════════════════
 def generate_entry_card(info):
     monkey = "🐵" if info.get('price_change_24h', 0) > 10 else "🙈"
     symbol = info.get('symbol', '???'); name = info.get('name', symbol)
@@ -448,16 +268,6 @@ def generate_deploy_multiplier_card(t, mult, data):
         f"<b>🚀 Trade this on @{BOT_USERNAME}</b>"
     )
 
-def get_monkey(mult):
-    if mult >= 128: return "💀"
-    elif mult >= 64: return "🤑"
-    elif mult >= 32: return "🐵"
-    elif mult >= 16: return "🚀"
-    elif mult >= 8: return "📈"
-    elif mult >= 4: return "💎"
-    elif mult >= 2: return "🔥"
-    return "👀"
-
 # ═══════════════════════════════════════
 # CHANNEL POSTING
 # ═══════════════════════════════════════
@@ -467,12 +277,222 @@ async def post_alert(application, token_address, message):
         keyboard = InlineKeyboardMarkup([
             [InlineKeyboardButton("🟢 Quick Buy", url=f"https://t.me/{BOT_USERNAME}?start=load_{token_address}")],
         ])
-        await application.bot.send_message(chat_id=TRACKER_CHANNEL_ID, text=message,
-                                           parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        await application.bot.send_message(
+            chat_id=TRACKER_CHANNEL_ID, text=message,
+            parse_mode=ParseMode.HTML, reply_markup=keyboard
+        )
     except Exception as e: logger.error(f"Alert error: {e}")
 
 # ═══════════════════════════════════════
-# MINIMAL BOT COMMANDS
+# MM TRACKER
+# ═══════════════════════════════════════
+class MMTracker:
+    def __init__(self):
+        self.tracked_tokens = {}; self.running = False; self._load_from_db()
+    def _load_from_db(self):
+        try:
+            conn = sqlite3.connect(DATABASE_PATH); c = conn.cursor()
+            c.execute("SELECT * FROM tracked_tokens WHERE is_active = 1")
+            for row in c.fetchall():
+                addr, sym, ep, cp, hp, liq, vol, lm, alerts, at, pa, dex, _ = row
+                self.tracked_tokens[addr] = {'symbol': sym, 'entry_price': ep, 'current_price': cp,
+                    'highest_price': hp, 'liquidity': liq, 'volume': vol, 'last_multiplier': lm,
+                    'alerts_sent': json.loads(alerts) if alerts else [1.0], 'added_at': at,
+                    'pair_address': pa, 'dex': dex}
+            conn.close()
+        except Exception as e: logger.error(f"DB load error: {e}")
+    def _save_to_db(self, addr):
+        try:
+            t = self.tracked_tokens.get(addr)
+            if not t: return
+            conn = sqlite3.connect(DATABASE_PATH); c = conn.cursor()
+            c.execute("INSERT OR REPLACE INTO tracked_tokens VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)",
+                      (addr, t['symbol'], t['entry_price'], t['current_price'], t['highest_price'],
+                       t['liquidity'], t['volume'], t['last_multiplier'], json.dumps(t['alerts_sent']),
+                       t.get('added_at', datetime.utcnow().isoformat()), t['pair_address'], t['dex']))
+            conn.commit(); conn.close()
+        except Exception as e: logger.error(f"DB save error: {e}")
+    async def start_tracking(self, application: Application):
+        if self.running: return
+        self.running = True; logger.info("MM Tracker started")
+        while self.running:
+            try:
+                await self.check_all_tracked_tokens(application)
+                await self.scan_for_new_tokens(application)
+            except Exception as e: logger.error(f"Tracker error: {e}")
+            await asyncio.sleep(TRACKER_CHECK_INTERVAL)
+    async def scan_for_new_tokens(self, application: Application):
+        try:
+            for token in (await token_fetcher.get_trending_tokens(30)):
+                addr = token.get('tokenAddress', '')
+                if not addr or addr in self.tracked_tokens: continue
+                info = await token_fetcher.get_token_info(addr)
+                if info and self.is_mm_token(info):
+                    info['address'] = addr
+                    await self.add_token(application, addr, info); await asyncio.sleep(1)
+            for pair in (await token_fetcher.get_new_pairs(20)):
+                addr = pair.get('baseToken', {}).get('address', '')
+                if not addr or addr in self.tracked_tokens: continue
+                info = await token_fetcher.get_token_info(addr)
+                if info and self.is_mm_token(info):
+                    info['address'] = addr
+                    await self.add_token(application, addr, info); await asyncio.sleep(1)
+        except Exception as e: logger.error(f"Scan error: {e}")
+    def is_mm_token(self, info):
+        if info['liquidity'] < TRACKER_MIN_LIQUIDITY: return False
+        if info['volume_24h'] / info['liquidity'] < 1.5: return False
+        if info['sells_24h'] > 0 and info['buys_24h'] / info['sells_24h'] < 1.2: return False
+        if info['price_change_24h'] < 5: return False
+        return True
+    async def add_token(self, application, addr, info):
+        self.tracked_tokens[addr] = {'symbol': info['symbol'], 'entry_price': info['price'],
+            'current_price': info['price'], 'highest_price': info['price'],
+            'liquidity': info['liquidity'], 'volume': info['volume_24h'],
+            'last_multiplier': 1.0, 'alerts_sent': [1.0],
+            'added_at': datetime.utcnow().isoformat(),
+            'pair_address': info.get('pair_address', ''), 'dex': info.get('dex', 'unknown')}
+        self._save_to_db(addr)
+        logger.info(f"Tracking: ${info['symbol']}")
+        await post_alert(application, addr, generate_entry_card(info))
+    async def check_all_tracked_tokens(self, application):
+        for addr in list(self.tracked_tokens.keys()):
+            try: await self.check_token(application, addr)
+            except: pass
+    async def check_token(self, application, addr):
+        t = self.tracked_tokens[addr]; ep = t['entry_price']
+        info = await token_fetcher.get_token_info(addr)
+        if not info: return
+        info['address'] = addr
+        t['current_price'] = info['price']
+        if info['price'] > t['highest_price']: t['highest_price'] = info['price']
+        mult = info['price'] / ep if ep > 0 else 1.0
+        for tm in TRACKER_MULTIPLIERS:
+            if mult >= tm and tm not in t['alerts_sent']:
+                t['alerts_sent'].append(tm); t['last_multiplier'] = tm; self._save_to_db(addr)
+                await post_alert(application, addr, generate_multiplier_card(info, ep, mult, t['highest_price']))
+                break
+
+# ═══════════════════════════════════════
+# LIVE DEPLOY SCANNER
+# ═══════════════════════════════════════
+class LiveDeployScanner:
+    def __init__(self):
+        self.scanned_addresses = set(); self.tracked = {}; self.running = False
+    async def start(self, application: Application):
+        if self.running: return
+        self.running = True; logger.info("Deploy Scanner started")
+        while self.running:
+            try:
+                await self.scan_for_new_deploys(application)
+                await self.check_tracked_tokens(application)
+            except Exception as e: logger.error(f"Deploy scanner error: {e}")
+            await asyncio.sleep(DEPLOY_SCAN_INTERVAL)
+    async def scan_for_new_deploys(self, application: Application):
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(f"{DEXSCREENER_API.replace('/tokens','')}/search?q=solana") as resp:
+                    if resp.status != 200: return
+                    data = await resp.json()
+                    pairs = [p for p in data.get('pairs', []) if p.get('chainId') == 'solana']
+                    pairs.sort(key=lambda x: x.get('pairCreatedAt', 0), reverse=True)
+                    for pair in pairs[:30]:
+                        token_address = pair.get('baseToken', {}).get('address', '')
+                        if not token_address or token_address in self.scanned_addresses: continue
+                        self.scanned_addresses.add(token_address)
+                        token_data = await token_fetcher.get_token_info(token_address)
+                        if not token_data: continue
+                        token_data['address'] = token_address
+                        if self.is_fresh_mm_token(token_data, pair):
+                            await self.on_new_mm_token(application, token_address, token_data, pair)
+                        if self.is_new_amm_pool(pair):
+                            await self.on_new_amm_pool(application, token_address, token_data, pair)
+                        await asyncio.sleep(0.3)
+        except Exception as e: logger.error(f"Deploy scan error: {e}")
+    def is_fresh_mm_token(self, token_data, pair):
+        liquidity = token_data.get('liquidity', 0); volume = token_data.get('volume_24h', 0)
+        buys = token_data.get('buys_24h', 0); sells = token_data.get('sells_24h', 0)
+        price_change = token_data.get('price_change_24h', 0); created_at = pair.get('pairCreatedAt', 0)
+        age_minutes = (time.time() * 1000 - created_at) / 60000 if created_at else 999
+        if age_minutes > 30: return False
+        if liquidity < DEPLOY_MIN_LIQUIDITY: return False
+        vol_liq = volume / liquidity if liquidity > 0 else 0
+        if vol_liq > 0.5 and buys > sells: return True
+        if abs(price_change) > 10: return True
+        return False
+    def is_new_amm_pool(self, pair):
+        created_at = pair.get('pairCreatedAt', 0)
+        age_minutes = (time.time() * 1000 - created_at) / 60000 if created_at else 999
+        return age_minutes < 10 and pair.get('liquidity', {}).get('usd', 0) > 0
+    async def on_new_mm_token(self, application, address, data, pair):
+        symbol = data.get('symbol', '???'); price = data.get('price', 0)
+        liquidity = data.get('liquidity', 0); volume = data.get('volume_24h', 0)
+        created_at = pair.get('pairCreatedAt', 0)
+        age = int((time.time() * 1000 - created_at) / 60000) if created_at else 0
+        self.tracked[address] = {'symbol': symbol, 'entry_price': price, 'current_price': price,
+                                 'highest_price': price, 'liquidity': liquidity, 'volume': volume,
+                                 'alerts_sent': [1.0], 'discovered_at': datetime.utcnow().isoformat()}
+        await post_alert(application, address, generate_deploy_card(data, pair, age))
+        if address not in mm_tracker.tracked_tokens:
+            await mm_tracker.add_token(application, address, data)
+    async def on_new_amm_pool(self, application, address, data, pair):
+        symbol = data.get('symbol', '???'); liquidity = pair.get('liquidity', {}).get('usd', 0)
+        created_at = pair.get('pairCreatedAt', 0)
+        age = int((time.time() * 1000 - created_at) / 60000) if created_at else 0
+        if liquidity < 500: return
+        await post_alert(application, address, generate_pool_card(data, pair, age))
+    async def check_tracked_tokens(self, application):
+        for address in list(self.tracked.keys()):
+            try:
+                token_data = await token_fetcher.get_token_info(address)
+                if not token_data: continue
+                token_data['address'] = address
+                t = self.tracked[address]
+                t['current_price'] = token_data.get('price', 0)
+                if token_data.get('price', 0) > t['highest_price']:
+                    t['highest_price'] = token_data['price']
+                entry = t['entry_price']
+                if entry > 0:
+                    mult = token_data['price'] / entry
+                    for target_mult in DEPLOY_MULTIPLIERS:
+                        if mult >= target_mult and target_mult not in t['alerts_sent']:
+                            t['alerts_sent'].append(target_mult)
+                            await post_alert(application, address,
+                                generate_deploy_multiplier_card(t, target_mult, token_data))
+                            break
+            except: pass
+
+# ═══════════════════════════════════════
+# PROMOTION WATCHER (auto‑reply)
+# ═══════════════════════════════════════
+async def promo_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text or ''
+    addresses = SOLANA_ADDRESS_RE.findall(text)
+    if not addresses:
+        return
+
+    token_address = addresses[0]  # first address found
+
+    message = (
+        f"🚀 <b>Want your token to move?</b>\n\n"
+        f"Use <b>@ammp_mm_bot</b> for professional Market Making.\n"
+        f"Instant buys, volume generation, and real price action.\n\n"
+        f"👉 <b>Start now:</b> @ammp_mm_bot"
+    )
+
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🟢 Start MM Bot", url="https://t.me/ammp_mm_bot")],
+        [InlineKeyboardButton("📊 Analyze this token", url=f"https://t.me/ammp_mm_bot?start=load_{token_address}")]
+    ])
+
+    await update.message.reply_text(
+        message,
+        parse_mode=ParseMode.HTML,
+        reply_markup=keyboard,
+        disable_web_page_preview=True
+    )
+
+# ═══════════════════════════════════════
+# START COMMAND
 # ═══════════════════════════════════════
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
@@ -492,16 +512,18 @@ def main():
     if not TELEGRAM_BOT_TOKEN or TELEGRAM_BOT_TOKEN == "YOUR_BOT_TOKEN_HERE":
         logger.error("❌ TELEGRAM_BOT_TOKEN not set!"); return
     application = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
-    application.add_handler(CommandHandler("start", start_command))
 
-    # Start scanners
+    application.add_handler(CommandHandler("start", start_command))
+    # Promotion watcher – catches any text containing a Solana address
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, promo_watcher))
+
     global mm_tracker, deploy_scanner
     mm_tracker = MMTracker()
     deploy_scanner = LiveDeployScanner()
     asyncio.get_event_loop().create_task(mm_tracker.start_tracking(application))
     asyncio.get_event_loop().create_task(deploy_scanner.start(application))
 
-    logger.info("🐂 APEX Signal Tracker starting...")
+    logger.info("🐂 APEX Signal Tracker + Promotion Watcher starting...")
     application.run_polling()
 
 if __name__ == "__main__":
