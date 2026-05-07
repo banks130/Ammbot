@@ -1,0 +1,34 @@
+@layer base {
+  :root {
+    --background: 10 14% 6%;
+    --foreground: 0 0% 98%;
+    --primary: 280 100% 50%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 200 100% 50%;
+    --secondary-foreground: 0 0% 100%;
+    --accent: 120 100% 50%;
+    --accent-foreground: 0 0% 100%;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+  }
+}
+
+@layer components {
+  .btn-primary {
+    @apply px-4 py-2 bg-primary text-primary-foreground rounded-lg font-semibold hover:opacity-90 transition-opacity;
+  }
+
+  .btn-secondary {
+    @apply px-4 py-2 bg-secondary text-secondary-foreground rounded-lg font-semibold hover:opacity-90 transition-opacity;
+  }
+
+  .input-field {
+    @apply px-4 py-2 bg-foreground/10 border border-foreground/20 rounded-lg text-foreground placeholder:text-foreground/50 focus:outline-none focus:border-primary;
+  }
+
+  .card {
+    @apply bg-foreground/5 border border-foreground/10 rounded-lg p-6;
+  }
+}
