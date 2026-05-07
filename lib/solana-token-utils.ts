@@ -1,8 +1,5 @@
 import { Connection, PublicKey, Keypair, Transaction, SystemProgram } from '@solana/web3.js';
 import { createInitializeMintInstruction, getMinimumBalanceForRentExemptMint, MINT_SIZE, TOKEN_PROGRAM_ID, createAssociatedTokenAccountInstruction, getAssociatedTokenAddressSync, createMintToInstruction } from '@solana/spl-token';
-import { createMetadataAccountV3 } from '@metaplex-foundation/mpl-token-metadata';
-import { createUmi } from '@metaplex-foundation/umi-bundle-defaults';
-import { signerIdentity, publicKey } from '@metaplex-foundation/umi';
 
 const NETWORK = process.env.NEXT_PUBLIC_SOLANA_NETWORK || 'devnet';
 const RPC_URL = process.env.NEXT_PUBLIC_SOLANA_RPC_URL || `https://api.${NETWORK}.solana.com`;
@@ -18,7 +15,7 @@ export interface CreateTokenParams {
 
 export async function createTokenTransaction(params: CreateTokenParams) {
   const connection = new Connection(RPC_URL, 'confirmed');
-  const { name, symbol, decimals, initialSupply, userPublicKey } = params;
+  const { decimals, initialSupply, userPublicKey } = params;
 
   const userPubkey = new PublicKey(userPublicKey);
   const mintKeypair = Keypair.generate();
