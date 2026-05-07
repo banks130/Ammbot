@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 export async function POST(request: NextRequest) {
   try {
-    const { tokenMint, actionType, amount, description, publicKey } = await request.json();
+    const { tokenMint, actionType, amount, publicKey } = await request.json();
 
     if (!tokenMint || !actionType || !publicKey) {
       return NextResponse.json({ message: 'Missing required fields' }, { status: 400 });

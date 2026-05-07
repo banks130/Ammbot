@@ -5,7 +5,7 @@ import { useWallet } from '@solana/wallet-adapter-react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Card, Button, Input, Alert, Badge } from './ui';
+import { Card, Button, Input, Alert } from './ui';
 
 const lpSchema = z.object({
   tokenMint: z.string().min(1, 'Token mint required'),

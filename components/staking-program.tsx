@@ -21,11 +21,11 @@ export function StakingProgram() {
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [programs, setPrograms] = useState([]);
-
   const { register, handleSubmit, formState: { errors }, reset } = useForm<StakingFormData>({
     resolver: zodResolver(stakingSchema),
   });
+
+  const [programs] = useState([]);
 
   const onSubmit = async (data: StakingFormData) => {
     try {
