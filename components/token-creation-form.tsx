@@ -6,13 +6,14 @@ import { z } from 'zod';
 import { useState } from 'react';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { WalletNotConnectedError } from '@solana/wallet-adapter-base';
+import { Card, Button, Input, Alert } from './ui';
 
 const tokenSchema = z.object({
-  name: z.string().min(1, 'Token name is required').max(32, 'Name too long'),
-  symbol: z.string().min(1, 'Symbol is required').max(10, 'Symbol too long'),
-  decimals: z.coerce.number().min(0).max(18, 'Decimals between 0-18'),
-  initialSupply: z.string().min(1, 'Supply is required'),
-  description: z.string().optional(),
+  name: z.string().min(1, 'Token name is required').max(32, 'Name must be 32 characters or less'),
+  symbol: z.string().min(1, 'Symbol is required').max(10, 'Symbol must be 10 characters or less').toUpperCase(),
+  decimals: z.coerce.number().min(0, 'Decimals must be 0 or more').max(18, 'Decimals must be 18 or less'),
+  initialSupply: z.string().min(1, 'Supply is required').regex(/^\d+$/, 'Supply must be a number'),
+  description: z.string().optional().default(''),
 });
 
 type TokenFormData = z.infer<typeof tokenSchema>;
@@ -22,6 +23,11 @@ export function TokenCreationForm() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [createdToken, setCreatedToken] = useState<{
+    symbol: string;
+    mintAddress: string;
+    signature: string;
+  } | null>(null);
 
   const {
     register,
@@ -30,18 +36,29 @@ export function TokenCreationForm() {
     reset,
   } = useForm<TokenFormData>({
     resolver: zodResolver(tokenSchema),
+    defaultValues: {
+      decimals: 6,
+      description: '',
+    },
   });
 
   const onSubmit = async (data: TokenFormData) => {
     try {
       setError(null);
       setSuccess(null);
+      setCreatedToken(null);
 
       if (!publicKey) {
         throw new WalletNotConnectedError();
       }
 
       setLoading(true);
+
+      // Validate supply is a reasonable number
+      const supplyNum = BigInt(data.initialSupply);
+      if (supplyNum === BigInt(0)) {
+        throw new Error('Supply must be greater than 0');
+      }
 
       // Call API to create token
       const response = await fetch('/api/create-token', {
@@ -59,9 +76,15 @@ export function TokenCreationForm() {
       }
 
       const result = await response.json();
-      setSuccess(`Token created! Signature: ${result.signature}`);
+      setCreatedToken({
+        symbol: data.symbol,
+        mintAddress: result.data.mintAddress,
+        signature: result.signature,
+      });
+      setSuccess(`Token "${data.name}" created successfully!`);
       reset();
     } catch (err) {
+      console.error('Token creation error:', err);
       setError(err instanceof Error ? err.message : 'An error occurred');
     } finally {
       setLoading(false);
@@ -69,89 +92,110 @@ export function TokenCreationForm() {
   };
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} className="card space-y-6 max-w-2xl mx-auto">
+    <Card className="space-y-6 max-w-2xl mx-auto">
       <div>
-        <h2 className="text-xl font-bold mb-6">Create New Token</h2>
+        <h2 className="text-2xl font-bold mb-2">Create New Token</h2>
+        <p className="text-foreground/60">Set up your Solana token with custom parameters</p>
       </div>
 
-      {error && (
-        <div className="bg-red-500/10 border border-red-500/20 rounded-lg p-4 text-red-400">
-          {error}
-        </div>
-      )}
+      {error && <Alert type="error" message={error} />}
 
       {success && (
-        <div className="bg-green-500/10 border border-green-500/20 rounded-lg p-4 text-green-400">
-          {success}
+        <div>
+          <Alert type="success" message={success} />
+          {createdToken && (
+            <div className="mt-4 p-4 bg-foreground/5 rounded-lg border border-foreground/10">
+              <h3 className="font-semibold mb-3">Token Created!</h3>
+              <div className="space-y-2 text-sm">
+                <div>
+                  <p className="text-foreground/60">Token Symbol</p>
+                  <p className="font-mono text-primary">{createdToken.symbol}</p>
+                </div>
+                <div>
+                  <p className="text-foreground/60">Mint Address</p>
+                  <p className="font-mono text-sm break-all">{createdToken.mintAddress}</p>
+                </div>
+                <button
+                  onClick={() => {
+                    navigator.clipboard.writeText(createdToken.mintAddress);
+                  }}
+                  className="text-accent hover:underline text-sm mt-2"
+                >
+                  Copy Mint Address
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-4">
-        <div>
-          <label className="block text-sm font-medium mb-2">Token Name</label>
-          <input
-            type="text"
-            placeholder="e.g., My Token"
-            className="input-field w-full"
+      <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <Input
+            label="Token Name"
+            placeholder="e.g., My Amazing Token"
             {...register('name')}
+            error={errors.name?.message}
           />
-          {errors.name && <p className="text-red-400 text-sm mt-1">{errors.name.message}</p>}
-        </div>
 
-        <div>
-          <label className="block text-sm font-medium mb-2">Symbol</label>
-          <input
-            type="text"
-            placeholder="e.g., MYT"
-            className="input-field w-full"
+          <Input
+            label="Symbol"
+            placeholder="e.g., MAT"
             {...register('symbol')}
+            error={errors.symbol?.message}
           />
-          {errors.symbol && <p className="text-red-400 text-sm mt-1">{errors.symbol.message}</p>}
         </div>
-      </div>
 
-      <div className="grid grid-cols-2 gap-4">
-        <div>
-          <label className="block text-sm font-medium mb-2">Decimals</label>
-          <input
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <Input
+            label="Decimals"
             type="number"
             placeholder="6"
-            className="input-field w-full"
-            defaultValue="6"
             {...register('decimals')}
+            error={errors.decimals?.message}
           />
-          {errors.decimals && <p className="text-red-400 text-sm mt-1">{errors.decimals.message}</p>}
+
+          <Input
+            label="Initial Supply"
+            placeholder="1000000"
+            {...register('initialSupply')}
+            error={errors.initialSupply?.message}
+          />
         </div>
 
         <div>
-          <label className="block text-sm font-medium mb-2">Initial Supply</label>
-          <input
-            type="text"
-            placeholder="1000000"
-            className="input-field w-full"
-            {...register('initialSupply')}
+          <label className="block text-sm font-medium mb-2">Description (Optional)</label>
+          <textarea
+            placeholder="Describe your token, its purpose, and features..."
+            className="w-full px-4 py-2 bg-foreground/10 border border-foreground/20 rounded-lg text-foreground placeholder:text-foreground/50 focus:outline-none focus:border-primary"
+            rows={4}
+            {...register('description')}
           />
-          {errors.initialSupply && <p className="text-red-400 text-sm mt-1">{errors.initialSupply.message}</p>}
         </div>
-      </div>
 
-      <div>
-        <label className="block text-sm font-medium mb-2">Description (Optional)</label>
-        <textarea
-          placeholder="Describe your token..."
-          className="input-field w-full"
-          rows={3}
-          {...register('description')}
-        />
-      </div>
+        <div className="flex gap-4">
+          <Button
+            type="submit"
+            disabled={loading || !publicKey}
+            className="flex-1"
+          >
+            {loading ? 'Creating Token...' : 'Create Token'}
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => reset()}
+            disabled={loading}
+            className="flex-1"
+          >
+            Reset
+          </Button>
+        </div>
 
-      <button
-        type="submit"
-        disabled={loading || !publicKey}
-        className="btn-primary w-full disabled:opacity-50 disabled:cursor-not-allowed"
-      >
-        {loading ? 'Creating Token...' : 'Create Token'}
-      </button>
-    </form>
+        {!publicKey && (
+          <Alert type="info" message="Please connect your wallet to create a token" />
+        )}
+      </form>
+    </Card>
   );
 }
